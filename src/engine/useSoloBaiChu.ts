@@ -7,6 +7,7 @@ import {
   canDefendBaiChu,
   canPileOnBaiChuCards,
   compareDrawCards,
+  getBaiChuActiveAttackers,
   getTableRankSet,
   getTeamId,
   getTeammateSeat,
@@ -124,6 +125,7 @@ export function useSoloBaiChu(
           lastActionType: 'deal',
           lastTakerSeatIndex: null,
           lastRefillSeats: [],
+          finishReveal: null,
         },
         botDelayUntil: 0,
       };
@@ -196,6 +198,7 @@ export function useSoloBaiChu(
             lastDrawSeq: 1,
             lastTakerSeatIndex: null,
             lastRefillSeats: [],
+            finishReveal: null,
           },
           botDelayUntil: 0,
         };
@@ -453,6 +456,9 @@ export function useSoloBaiChu(
             defenderSeatIndex: nextDef,
             finishOrder,
             teammateDecisionSeatIndex: firstMate,
+            allyFeedSeatIndex: null,
+            allyFeedStage: null,
+            finishReveal: null,
             lastActionType: nextActionKind,
             lastDrawSeq: nextDrawSeq,
           },
@@ -484,6 +490,7 @@ export function useSoloBaiChu(
           lastDrawSeq: nextDrawSeq,
           lastTakerSeatIndex: took ? defIdx : null,
           lastRefillSeats: refillSeats,
+          finishReveal: null,
         },
       };
     },
@@ -580,13 +587,22 @@ export function useSoloBaiChu(
     if (uniqueIds.length === 0) return;
     cardSfx.playCardPlay(Math.min(4, uniqueIds.length));
     setState((cur) => {
-      if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.attackerSeatIndex === null || cur.baiChu.defenderSeatIndex === null) {
+      if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.baiChu.attackerSeatIndex === null || cur.baiChu.defenderSeatIndex === null) {
         return cur;
       }
       if (cur.baiChu.bouts.some((b) => !b.defense)) return cur;
       const teamPhase =
         !cur.baiChu.isOneVsOne &&
         cur.baiChu.activeSeatIndices.filter((i) => !cur.baiChu.finishOrder.includes(i)).length === 4;
+      const activeAttackers = getBaiChuActiveAttackers({
+        isOneVsOne: cur.baiChu.isOneVsOne,
+        activeSeatIndices: cur.baiChu.activeSeatIndices,
+        finishOrder: cur.baiChu.finishOrder,
+        attackerSeatIndex: cur.baiChu.attackerSeatIndex,
+        defenderSeatIndex: cur.baiChu.defenderSeatIndex,
+        direction: cur.baiChu.direction,
+        getCardCount: (i) => cur.seats[i]?.cards.length ?? 0,
+      });
       const isAllyFeed =
         teamPhase &&
         cur.baiChu.allyFeedSeatIndex === seatIndex &&
@@ -594,7 +610,7 @@ export function useSoloBaiChu(
       if (!isAllyFeed) {
         if (cur.baiChu.allyFeedSeatIndex != null) return cur;
         if (cur.baiChu.activeAttackerSeatIndex !== null && cur.baiChu.activeAttackerSeatIndex !== seatIndex) return cur;
-        if (!teamPhase && seatIndex !== cur.baiChu.attackerSeatIndex) return cur;
+        if (!activeAttackers.includes(seatIndex)) return cur;
       }
 
       const seat = cur.seats[seatIndex];
@@ -618,21 +634,19 @@ export function useSoloBaiChu(
         attackerSeatIndex: seatIndex,
         ...(isAllyFeed ? { isAllyFeed: true } : {}),
       }));
-      const mateIdx = getTeammateSeat(seatIndex);
-      const enemyAttackers = teamPhase
-        ? [cur.baiChu.attackerSeatIndex, getTeammateSeat(cur.baiChu.attackerSeatIndex)].filter(
-            (i) => !cur.baiChu.finishOrder.includes(i) && seats[i].cards.length > 0
-          )
-        : !cur.baiChu.finishOrder.includes(cur.baiChu.attackerSeatIndex) &&
-            seats[cur.baiChu.attackerSeatIndex].cards.length > 0
-          ? [cur.baiChu.attackerSeatIndex]
-          : [];
+      const nextAttackers = getBaiChuActiveAttackers({
+        isOneVsOne: cur.baiChu.isOneVsOne,
+        activeSeatIndices: cur.baiChu.activeSeatIndices,
+        finishOrder: cur.baiChu.finishOrder,
+        attackerSeatIndex: cur.baiChu.attackerSeatIndex,
+        defenderSeatIndex: cur.baiChu.defenderSeatIndex,
+        direction: cur.baiChu.direction,
+        getCardCount: (i) => seats[i]?.cards.length ?? 0,
+      });
       const nextSpotlight = isAllyFeed
-        ? enemyAttackers[0] ?? cur.baiChu.attackerSeatIndex
-        : cur.nocDeck.length === 0 && nextSeatCards.length === 0
-          ? teamPhase && !cur.baiChu.finishOrder.includes(mateIdx) && seats[mateIdx].cards.length > 0
-            ? mateIdx
-            : null
+        ? nextAttackers[0] ?? cur.baiChu.attackerSeatIndex
+        : nextSeatCards.length === 0
+          ? nextAttackers[0] ?? null
           : seatIndex;
 
       if (isAllyFeed) {
@@ -661,16 +675,35 @@ export function useSoloBaiChu(
   const passAttackToTeammate = useCallback((seatIndex: number) => {
     cardSfx.playCardTap(true);
     setState((cur) => {
-      if (!cur || cur.baiChu.isOneVsOne || cur.baiChu.finishOrder.length > 0 || cur.baiChu.phase !== 'playing' || cur.baiChu.bouts.length === 0 || cur.baiChu.bouts.some((b) => !b.defense)) return cur;
+      if (
+        !cur ||
+        cur.baiChu.isOneVsOne ||
+        cur.baiChu.phase !== 'playing' ||
+        cur.baiChu.finishReveal ||
+        cur.baiChu.allyFeedSeatIndex != null ||
+        cur.baiChu.bouts.length === 0 ||
+        cur.baiChu.bouts.some((b) => !b.defense)
+      ) {
+        return cur;
+      }
       if (cur.baiChu.activeAttackerSeatIndex !== seatIndex) return cur;
-      const mateIdx = getTeammateSeat(seatIndex);
-      if (cur.baiChu.finishOrder.includes(mateIdx) || cur.seats[mateIdx].cards.length === 0) return cur;
-      const done = cur.baiChu.attackersDone.filter((i) => i !== seatIndex && i !== mateIdx);
+      const activeAttackers = getBaiChuActiveAttackers({
+        isOneVsOne: cur.baiChu.isOneVsOne,
+        activeSeatIndices: cur.baiChu.activeSeatIndices,
+        finishOrder: cur.baiChu.finishOrder,
+        attackerSeatIndex: cur.baiChu.attackerSeatIndex,
+        defenderSeatIndex: cur.baiChu.defenderSeatIndex,
+        direction: cur.baiChu.direction,
+        getCardCount: (i) => cur.seats[i]?.cards.length ?? 0,
+      });
+      const nextIdx = activeAttackers.find((i) => i !== seatIndex);
+      if (nextIdx === undefined) return cur;
+      const done = cur.baiChu.attackersDone.filter((i) => i !== seatIndex && i !== nextIdx);
       return {
         ...cur,
         baiChu: {
           ...cur.baiChu,
-          activeAttackerSeatIndex: mateIdx,
+          activeAttackerSeatIndex: nextIdx,
           passedToTeammateFrom: seatIndex,
           attackersDone: done,
         },
@@ -682,7 +715,7 @@ export function useSoloBaiChu(
     (defenses: { boutId?: string; cardId: string }[]) => {
       if (defenses.length === 0) return;
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.defenderSeatIndex === null || !cur.baiChu.trumpSuit) return cur;
+        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.baiChu.defenderSeatIndex === null || !cur.baiChu.trumpSuit) return cur;
         const defIdx = cur.baiChu.defenderSeatIndex;
         const defSeat = cur.seats[defIdx];
 
@@ -750,19 +783,59 @@ export function useSoloBaiChu(
         };
 
         if (bouts.every((b) => b.defense !== null)) {
-          const attIdx = cur.baiChu.attackerSeatIndex!;
-          const teamPhase =
-            !cur.baiChu.isOneVsOne &&
-            cur.baiChu.activeSeatIndices.filter((i) => !cur.baiChu.finishOrder.includes(i)).length === 4;
-          const attackers = teamPhase
-            ? [attIdx, getTeammateSeat(attIdx)].filter(
-                (i) => !cur.baiChu.finishOrder.includes(i) && seats[i].cards.length > 0
-              )
-            : !cur.baiChu.finishOrder.includes(attIdx) && seats[attIdx].cards.length > 0
-              ? [attIdx]
-              : [];
-          // Keep turn with attacker until they click "Kết thúc lượt" (unless defender or all attackers ran out of cards)
-          if (attackers.length === 0 || nextDefCards.length === 0) {
+          const attackers = getBaiChuActiveAttackers({
+            isOneVsOne: cur.baiChu.isOneVsOne,
+            activeSeatIndices: cur.baiChu.activeSeatIndices,
+            finishOrder: cur.baiChu.finishOrder,
+            attackerSeatIndex: cur.baiChu.attackerSeatIndex,
+            defenderSeatIndex: cur.baiChu.defenderSeatIndex,
+            direction: cur.baiChu.direction,
+            getCardCount: (i) => seats[i]?.cards.length ?? 0,
+          });
+          // Keep turn with attacker until they click "Kết thúc lượt" (unless defender ran out of cards, or no attackers have cards -> prompt ally-feed if 4p)
+          if (nextDefCards.length === 0) {
+            if (noc.length === 0) {
+              const rank = cur.baiChu.finishOrder.includes(defIdx)
+                ? cur.baiChu.finishOrder.indexOf(defIdx) + 1
+                : cur.baiChu.finishOrder.length + 1;
+              return {
+                ...nextState,
+                baiChu: {
+                  ...nextState.baiChu,
+                  activeAttackerSeatIndex: null,
+                  finishReveal: {
+                    seatIndex: defIdx,
+                    rank,
+                    cards: Array.from(resolved.values()),
+                    endsAt: Date.now() + 5000,
+                  },
+                },
+              };
+            }
+            return resolveAfterDefenseOrTake(nextState, false);
+          }
+          if (attackers.length === 0) {
+            const teamPhase =
+              !cur.baiChu.isOneVsOne &&
+              cur.baiChu.activeSeatIndices.filter((i) => !cur.baiChu.finishOrder.includes(i)).length === 4;
+            const defMate = teamPhase ? getTeammateSeat(defIdx) : -1;
+            const canAllyFeed =
+              teamPhase &&
+              defMate >= 0 &&
+              !cur.baiChu.finishOrder.includes(defMate) &&
+              seats[defMate].cards.length > 0;
+            if (canAllyFeed) {
+              return {
+                ...nextState,
+                baiChu: {
+                  ...nextState.baiChu,
+                  activeAttackerSeatIndex: null,
+                  allyFeedSeatIndex: defMate,
+                  allyFeedStage: 'can-ask',
+                  passedToTeammateFrom: null,
+                },
+              };
+            }
             return resolveAfterDefenseOrTake(nextState, false);
           }
           const spotlight =
@@ -788,7 +861,7 @@ export function useSoloBaiChu(
   const doneAttack = useCallback(
     (seatIndex: number) => {
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.bouts.length === 0) return cur;
+        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.baiChu.bouts.length === 0) return cur;
         if (cur.baiChu.bouts.some((b) => !b.defense)) return cur;
 
         if (cur.baiChu.allyFeedSeatIndex === seatIndex) {
@@ -804,28 +877,29 @@ export function useSoloBaiChu(
         const teamPhase =
           !cur.baiChu.isOneVsOne &&
           cur.baiChu.activeSeatIndices.filter((i) => !cur.baiChu.finishOrder.includes(i)).length === 4;
+        const attackers = getBaiChuActiveAttackers({
+          isOneVsOne: cur.baiChu.isOneVsOne,
+          activeSeatIndices: cur.baiChu.activeSeatIndices,
+          finishOrder: cur.baiChu.finishOrder,
+          attackerSeatIndex: cur.baiChu.attackerSeatIndex,
+          defenderSeatIndex: cur.baiChu.defenderSeatIndex,
+          direction: cur.baiChu.direction,
+          getCardCount: (i) => cur.seats[i]?.cards.length ?? 0,
+        });
+        if (!attackers.includes(seatIndex)) return cur;
         const done = Array.from(new Set([...cur.baiChu.attackersDone, seatIndex]));
-        const attIdx = cur.baiChu.attackerSeatIndex!;
-        const attackers = !teamPhase
-          ? [attIdx]
-          : [attIdx, getTeammateSeat(attIdx)].filter(
-              (i) => !cur.baiChu.finishOrder.includes(i) && cur.seats[i].cards.length > 0
-            );
-        const remainingMate = !teamPhase
-          ? undefined
-          : attackers.find((i) => !done.includes(i));
-        if (remainingMate === undefined) {
+        const remainingAttacker = attackers.find((i) => !done.includes(i));
+        if (remainingAttacker === undefined) {
           const defIdx = cur.baiChu.defenderSeatIndex;
           const defLen = defIdx !== null ? cur.seats[defIdx]?.cards.length ?? 0 : 0;
           const defMate = teamPhase && defIdx !== null ? getTeammateSeat(defIdx) : -1;
-          const ranks = getTableRankSet(cur.baiChu.bouts, cur.baiChu.pileOnCards);
           const canAllyFeed =
             teamPhase &&
             defIdx !== null &&
             defLen > 0 &&
             defMate >= 0 &&
             !cur.baiChu.finishOrder.includes(defMate) &&
-            cur.seats[defMate].cards.some((c) => ranks.has(c.rank));
+            cur.seats[defMate].cards.length > 0;
 
           if (canAllyFeed) {
             return {
@@ -847,7 +921,7 @@ export function useSoloBaiChu(
           baiChu: {
             ...cur.baiChu,
             attackersDone: done,
-            activeAttackerSeatIndex: remainingMate,
+            activeAttackerSeatIndex: remainingAttacker,
             passedToTeammateFrom: seatIndex,
           },
         };
@@ -863,6 +937,7 @@ export function useSoloBaiChu(
         if (
           !cur ||
           cur.baiChu.phase !== 'playing' ||
+          cur.baiChu.finishReveal ||
           cur.baiChu.isOneVsOne ||
           cur.baiChu.finishOrder.length > 0 ||
           cur.baiChu.defenderSeatIndex === null ||
@@ -899,6 +974,7 @@ export function useSoloBaiChu(
         if (
           !cur ||
           cur.baiChu.phase !== 'playing' ||
+          cur.baiChu.finishReveal ||
           cur.baiChu.defenderSeatIndex === null ||
           cur.baiChu.allyFeedSeatIndex == null ||
           cur.baiChu.allyFeedStage !== 'asking'
@@ -961,7 +1037,7 @@ export function useSoloBaiChu(
       if (uniqueIds.length === 0) return;
       cardSfx.playCardPlay(Math.min(4, uniqueIds.length));
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'taking') return cur;
+        if (!cur || cur.baiChu.phase !== 'taking' || cur.baiChu.finishReveal) return cur;
         const seat = cur.seats[seatIndex];
         const cards = uniqueIds
           .map((id) => seat.cards.find((c) => c.id === id))
@@ -1003,7 +1079,7 @@ export function useSoloBaiChu(
   const donePile = useCallback(
     (seatIndex: number) => {
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'taking') return cur;
+        if (!cur || cur.baiChu.phase !== 'taking' || cur.baiChu.finishReveal) return cur;
         const done = Array.from(new Set([...cur.baiChu.pileOnDone, seatIndex]));
         const others = cur.baiChu.activeSeatIndices.filter(
           (i) => i !== cur.baiChu.defenderSeatIndex && !cur.baiChu.finishOrder.includes(i) && cur.seats[i].cards.length > 0
@@ -1043,6 +1119,20 @@ export function useSoloBaiChu(
   useEffect(() => {
     if (!active || !state) return;
     const bc = state.baiChu;
+
+    if (bc.finishReveal) {
+      const msLeft = Math.max(0, bc.finishReveal.endsAt - Date.now());
+      timerRef.current = window.setTimeout(() => {
+        setState((cur) => {
+          if (!cur || !cur.baiChu.finishReveal) return cur;
+          return resolveAfterDefenseOrTake(
+            { ...cur, baiChu: { ...cur.baiChu, finishReveal: null } },
+            false
+          );
+        });
+      }, msLeft);
+      return;
+    }
 
     if (bc.phase === 'inspect-hand') {
       const msLeft = bc.inspectEndsAt ? Math.max(0, bc.inspectEndsAt - Date.now()) : 10000;

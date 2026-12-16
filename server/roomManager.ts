@@ -597,9 +597,9 @@ export class RoomManager {
       isReady: false,
       connected: spec.connected,
       socketId: spec.socketId,
-      voiceJoined: spec.voiceJoined,
-      micMuted: spec.micMuted,
-      isSpeaking: spec.isSpeaking,
+      voiceJoined: false,
+      micMuted: false,
+      isSpeaking: false,
       score: stored?.score ?? 0,
       matchPoints: 0,
       cards: [],
@@ -646,9 +646,9 @@ export class RoomManager {
       accent: seat.accent,
       connected: seat.connected,
       socketId: seat.socketId,
-      voiceJoined: seat.voiceJoined,
-      micMuted: seat.micMuted,
-      isSpeaking: seat.isSpeaking,
+      voiceJoined: false,
+      micMuted: true,
+      isSpeaking: false,
     });
     this.addSystemChat(room, `👁 ${seat.name} chuyển sang chế độ Xem bàn.`);
     this.onRoomBroadcast(room);
@@ -1856,11 +1856,9 @@ export class RoomManager {
   ): ServerRoom | null {
     const room = this.getRoomOfUser(userId);
     if (!room) return null;
-    const seat = room.seats.find((s) => s?.playerId === userId);
-    const spec = seat ? undefined : room.spectators.find((s) => s.playerId === userId);
-    const target = seat ?? spec;
-    if (!target) return null;
-    Object.assign(target, patch);
+    const seat = room.seats.find((s) => s !== null && !s.isBot && s.playerId === userId);
+    if (!seat) return null;
+    Object.assign(seat, patch);
     this.onRoomBroadcast(room);
     return room;
   }

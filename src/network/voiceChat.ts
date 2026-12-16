@@ -18,7 +18,7 @@ export interface VoiceStatus {
   natFailed: boolean;
 }
 
-function enhanceOpusSdp(sdp?: string): string | undefined {
+export function enhanceOpusSdp(sdp?: string): string | undefined {
   if (!sdp) return sdp;
   const rtpmapMatch = sdp.match(/a=rtpmap:(\d+)\s+opus\/48000(?:\/2)?/i);
   if (!rtpmapMatch) return sdp;
@@ -27,9 +27,10 @@ function enhanceOpusSdp(sdp?: string): string | undefined {
   const desiredParams: Record<string, string> = {
     useinbandfec: '1',
     usedtx: '1',
-    maxaveragebitrate: '64000',
+    maxaveragebitrate: '32000',
+    maxplaybackrate: '24000',
     stereo: '0',
-    ptime: '20',
+    ptime: '40',
   };
 
   const lines = sdp.split('\r\n');
@@ -75,7 +76,7 @@ function applyAudioSenderQuality(sender: RTCRtpSender) {
     if (!params.encodings || params.encodings.length === 0) {
       params.encodings = [{}];
     }
-    params.encodings[0].maxBitrate = 64000;
+    params.encodings[0].maxBitrate = 32000;
     void sender.setParameters(params).catch(() => {});
   } catch {
     // Browser may not support setParameters on audio sender
@@ -203,21 +204,6 @@ export class VoiceMeshManager {
     }
   }
 
-  public async joinListenOnly(socket: Socket, myPlayerId: string): Promise<void> {
-    if (this.sessionActive) return;
-    this.socket = socket;
-    this.myPlayerId = myPlayerId;
-    this.sessionActive = true;
-    this.muted = true;
-    this.natFailed = false;
-    await this.fetchIceConfig();
-    if (!this.sessionActive) return;
-    this.ensureSignalingBound(socket);
-    this.retryBlockedAudio();
-    socket.emit('rtc:join-voice', { listenOnly: true });
-    this.emitStatus();
-  }
-
   public async joinVoice(
     socket: Socket,
     myPlayerId = ''
@@ -239,7 +225,6 @@ export class VoiceMeshManager {
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
-            sampleRate: 48000,
             channelCount: 1,
           },
           video: false,
@@ -249,7 +234,6 @@ export class VoiceMeshManager {
 
       this.socket = socket;
       if (myPlayerId) this.myPlayerId = myPlayerId;
-      const wasListening = this.sessionActive;
       this.sessionActive = true;
       this.localStream = stream;
       this.muted = false;
@@ -258,17 +242,7 @@ export class VoiceMeshManager {
       this.startVad(stream, socket);
       this.retryBlockedAudio();
 
-      // Upgrade any existing listen-only peer connections in-place cleanly
-      if (wasListening && this.peers.size > 0) {
-        const audioTrack = stream.getAudioTracks()[0];
-        if (audioTrack) {
-          for (const [peerId, pc] of Array.from(this.peers.entries())) {
-            void this.upgradePeerWithMic(peerId, pc, audioTrack, stream);
-          }
-        }
-      }
-
-      socket.emit('rtc:join-voice', { listenOnly: false });
+      socket.emit('rtc:join-voice');
       this.emitStatus();
       return { ok: true };
     } catch (err) {
@@ -280,30 +254,6 @@ export class VoiceMeshManager {
         return { ok: false, error: 'Không tìm thấy thiết bị Micro trên máy.' };
       }
       return { ok: false, error: 'Không thể bật Micro lúc này.' };
-    }
-  }
-
-  private async upgradePeerWithMic(
-    peerId: string,
-    pc: RTCPeerConnection,
-    audioTrack: MediaStreamTrack,
-    stream: MediaStream
-  ) {
-    try {
-      const audioTransceiver = pc
-        .getTransceivers()
-        .find((t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio');
-      if (audioTransceiver) {
-        audioTransceiver.direction = 'sendrecv';
-        await audioTransceiver.sender.replaceTrack(audioTrack);
-        applyAudioSenderQuality(audioTransceiver.sender);
-      } else {
-        const sender = pc.addTrack(audioTrack, stream);
-        applyAudioSenderQuality(sender);
-      }
-      await this.sendOffer(peerId, pc);
-    } catch {
-      // Peer will renegotiate on next reconnect if needed
     }
   }
 
@@ -377,14 +327,14 @@ export class VoiceMeshManager {
   }
 
   private onSocketReconnect = async () => {
-    if (!this.socket || !this.sessionActive) return;
+    if (!this.socket || !this.sessionActive || !this.localStream) return;
     await this.fetchIceConfig();
-    if (!this.socket || !this.sessionActive) return;
+    if (!this.socket || !this.sessionActive || !this.localStream) return;
     for (const peerId of Array.from(this.peers.keys())) {
       this.cleanupPeer(peerId);
     }
-    this.socket.emit('rtc:join-voice', { listenOnly: !this.localStream });
-    if (this.localStream && this.muted) {
+    this.socket.emit('rtc:join-voice');
+    if (this.muted) {
       this.socket.emit('rtc:mic-mute', { muted: true });
     }
   };
@@ -446,8 +396,6 @@ export class VoiceMeshManager {
           applyAudioSenderQuality(sender);
         }
       }
-    } else {
-      pc.addTransceiver('audio', { direction: 'recvonly' });
     }
 
     pc.onicecandidate = (e) => {

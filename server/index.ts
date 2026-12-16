@@ -279,6 +279,28 @@ io.use((socket, next) => {
 io.on('connection', (socket) => {
   const user = socketToUser.get(socket.id)!;
 
+  type RoomRef = NonNullable<ReturnType<typeof roomManager.getRoomOfUser>>;
+  const isSeatedHuman = (room: RoomRef, userId: string) =>
+    room.seats.some((s) => s !== null && !s.isBot && s.playerId === userId);
+  const isSeatedVoiceActive = (room: RoomRef, userId: string) =>
+    room.seats.some((s) => s !== null && !s.isBot && s.playerId === userId && s.voiceJoined);
+  const getSeatedVoicePeers = (room: RoomRef, excludeUserId: string) =>
+    room.seats.filter(
+      (s): s is NonNullable<typeof s> =>
+        Boolean(s && !s.isBot && s.voiceJoined && s.playerId !== excludeUserId && s.socketId)
+    );
+  const findSeatedVoiceSocketId = (room: RoomRef, peerId: string) =>
+    room.seats.find(
+      (s) => s !== null && !s.isBot && s.playerId === peerId && s.voiceJoined
+    )?.socketId ?? null;
+  const notifySeatedVoicePeerLeft = (room: RoomRef, leavingUserId: string) => {
+    for (const p of getSeatedVoicePeers(room, leavingUserId)) {
+      if (p.socketId) {
+        io.to(p.socketId).emit('rtc:peer-left', { peerId: leavingUserId });
+      }
+    }
+  };
+
   // Send immediate lobby list
   socket.emit('rooms:list', roomManager.listRooms());
 
@@ -342,6 +364,10 @@ io.on('connection', (socket) => {
   );
 
   socket.on('room:leave', (ack?: () => void) => {
+    const curRoom = roomManager.getRoomOfUser(user.id);
+    if (curRoom && isSeatedVoiceActive(curRoom, user.id)) {
+      notifySeatedVoicePeerLeft(curRoom, user.id);
+    }
     roomManager.leaveRoom(user.id, true);
     socket.emit('room:left');
     ack?.();
@@ -389,7 +415,13 @@ io.on('connection', (socket) => {
   });
 
   socket.on('room:to-spectator', (ack?: (res: { ok: boolean; error?: string }) => void) => {
-    ack?.(roomManager.stepDownToSpectator(user.id));
+    const curRoom = roomManager.getRoomOfUser(user.id);
+    const wasInVoice = Boolean(curRoom && isSeatedVoiceActive(curRoom, user.id));
+    const res = roomManager.stepDownToSpectator(user.id);
+    if (res.ok && curRoom && wasInVoice) {
+      notifySeatedVoicePeerLeft(curRoom, user.id);
+    }
+    ack?.(res);
   });
 
   socket.on('room:ready', (ack?: (res: { ok: boolean; error?: string }) => void) => {
@@ -567,21 +599,20 @@ io.on('connection', (socket) => {
   );
 
   /* ========================================================================
-   * WEBRTC MESH VOICE SIGNALING (Max 4 peers per room)
+   * WEBRTC MESH VOICE SIGNALING (Seated human players only, max 4 per room)
    * ====================================================================== */
 
   socket.on('rtc:join-voice', (payload?: { listenOnly?: boolean }) => {
-    const listenOnly = Boolean(payload?.listenOnly);
+    if (payload?.listenOnly === true) return;
+    const currentRoom = roomManager.getRoomOfUser(user.id);
+    if (!currentRoom || !isSeatedHuman(currentRoom, user.id)) return;
     const room = roomManager.setVoiceState(user.id, {
       voiceJoined: true,
-      micMuted: listenOnly,
+      micMuted: false,
       isSpeaking: false,
     });
     if (!room) return;
-    const voiceParticipants = [
-      ...room.seats.filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isBot && s.voiceJoined && s.playerId !== user.id && s.socketId)),
-      ...room.spectators.filter((sp) => sp.voiceJoined && sp.playerId !== user.id && sp.socketId),
-    ];
+    const voiceParticipants = getSeatedVoicePeers(room, user.id);
     const peers = voiceParticipants.map((p) => p.playerId);
     socket.emit('rtc:voice-peers', { peerIds: peers });
     for (const p of voiceParticipants) {
@@ -594,15 +625,7 @@ io.on('connection', (socket) => {
   socket.on('rtc:leave-voice', () => {
     const room = roomManager.setVoiceState(user.id, { voiceJoined: false, isSpeaking: false });
     if (!room) return;
-    const voiceParticipants = [
-      ...room.seats.filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isBot && s.voiceJoined && s.playerId !== user.id && s.socketId)),
-      ...room.spectators.filter((sp) => sp.voiceJoined && sp.playerId !== user.id && sp.socketId),
-    ];
-    for (const p of voiceParticipants) {
-      if (p.socketId) {
-        io.to(p.socketId).emit('rtc:peer-left', { peerId: user.id });
-      }
-    }
+    notifySeatedVoicePeerLeft(room, user.id);
   });
 
   socket.on('rtc:mic-mute', (payload: { muted: boolean }) => {
@@ -613,15 +636,10 @@ io.on('connection', (socket) => {
     roomManager.setVoiceState(user.id, { isSpeaking: Boolean(payload?.speaking) });
   });
 
-  const findRtcSocketId = (room: NonNullable<ReturnType<typeof roomManager.getRoomOfUser>>, peerId: string) =>
-    room.seats.find((s) => s?.playerId === peerId)?.socketId ??
-    room.spectators.find((sp) => sp.playerId === peerId)?.socketId ??
-    null;
-
   socket.on('rtc:offer', (payload: { targetPeerId: string; sdp: unknown }) => {
     const room = roomManager.getRoomOfUser(user.id);
-    if (!room) return;
-    const targetSocketId = findRtcSocketId(room, payload?.targetPeerId);
+    if (!room || !isSeatedVoiceActive(room, user.id)) return;
+    const targetSocketId = findSeatedVoiceSocketId(room, payload?.targetPeerId);
     if (targetSocketId) {
       io.to(targetSocketId).emit('rtc:offer', { fromPeerId: user.id, sdp: payload.sdp });
     }
@@ -629,8 +647,8 @@ io.on('connection', (socket) => {
 
   socket.on('rtc:answer', (payload: { targetPeerId: string; sdp: unknown }) => {
     const room = roomManager.getRoomOfUser(user.id);
-    if (!room) return;
-    const targetSocketId = findRtcSocketId(room, payload?.targetPeerId);
+    if (!room || !isSeatedVoiceActive(room, user.id)) return;
+    const targetSocketId = findSeatedVoiceSocketId(room, payload?.targetPeerId);
     if (targetSocketId) {
       io.to(targetSocketId).emit('rtc:answer', { fromPeerId: user.id, sdp: payload.sdp });
     }
@@ -638,14 +656,18 @@ io.on('connection', (socket) => {
 
   socket.on('rtc:ice', (payload: { targetPeerId: string; candidate: unknown }) => {
     const room = roomManager.getRoomOfUser(user.id);
-    if (!room) return;
-    const targetSocketId = findRtcSocketId(room, payload?.targetPeerId);
+    if (!room || !isSeatedVoiceActive(room, user.id)) return;
+    const targetSocketId = findSeatedVoiceSocketId(room, payload?.targetPeerId);
     if (targetSocketId) {
       io.to(targetSocketId).emit('rtc:ice', { fromPeerId: user.id, candidate: payload.candidate });
     }
   });
 
   socket.on('disconnect', () => {
+    const curRoom = roomManager.getRoomOfUser(user.id);
+    if (curRoom && isSeatedVoiceActive(curRoom, user.id)) {
+      notifySeatedVoicePeerLeft(curRoom, user.id);
+    }
     socketToUser.delete(socket.id);
     roomManager.handleSocketDisconnect(socket.id);
   });

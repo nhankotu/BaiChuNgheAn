@@ -271,11 +271,17 @@ export function OpponentSeat({
         )}
       </div>
 
-      {/* Compact Fanned Card-Back OR Revealed Open Hand (for spectators when allowed) */}
+      {/* Compact Fanned Card-Back OR Revealed Open Hand (for spectators when allowed, or at round end) */}
       {cardCount > 0 &&
         (seat.revealedCards && seat.revealedCards.length > 0 ? (
-          <div className="relative flex max-w-[160px] flex-wrap items-center justify-center -space-x-4 sm:max-w-[200px] sm:-space-x-3 mland:max-w-[130px] mland:-space-x-4">
-            {seat.revealedCards.slice(0, 8).map((c) => (
+          <div
+            className={`relative flex flex-wrap items-center justify-center ${
+              seat.revealedCards.length > 8
+                ? 'max-w-[210px] -space-x-5 sm:max-w-[270px] sm:-space-x-4 mland:max-w-[165px] mland:-space-x-5'
+                : 'max-w-[160px] -space-x-4 sm:max-w-[200px] sm:-space-x-3 mland:max-w-[130px] mland:-space-x-4'
+            }`}
+          >
+            {seat.revealedCards.map((c) => (
               <div key={c.id} className="shrink-0">
                 <PlayingCard card={c} fourColor={fourColor} showHeoLabel={false} size="xs" elevation="table" />
               </div>

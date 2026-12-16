@@ -47,6 +47,7 @@ import {
   buildDefensePairMaps,
   canAttackBaiChuCards,
   canPileOnBaiChuCards,
+  getBaiChuActiveAttackers,
   getTableRankSet,
   getTeamId,
   pickBotBaiChuAttackWave,
@@ -112,6 +113,22 @@ export function OnlineRoomTable({
   const [turnSecondsLeft, setTurnSecondsLeft] = useState<number | null>(null);
   const [visibleFx, setVisibleFx] = useState<FxBurst | null>(null);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+  const [endedModalDismissed, setEndedModalDismissed] = useState(false);
+
+  useEffect(() => {
+    if (room.phase !== 'ended') {
+      setEndedModalDismissed(false);
+    }
+  }, [room.phase, room.roundKey]);
+
+  useEffect(() => {
+    if (room.phase !== 'ended' || endedModalDismissed || leaveConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEndedModalDismissed(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [room.phase, endedModalDismissed, leaveConfirmOpen]);
 
   useEffect(() => {
     if (!leaveConfirmOpen) return;
@@ -294,16 +311,31 @@ export function OnlineRoomTable({
   const bc = room.mode === 'baichu' ? room.baiChu ?? null : null;
   const isBcTeamPhase = bc !== null && !bc.isOneVsOne && bc.finishOrder.length === 0;
   const spotlightIdx = bc ? bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex : null;
+  const bcActiveAttackers = useMemo(
+    () =>
+      bc
+        ? getBaiChuActiveAttackers({
+            isOneVsOne: bc.isOneVsOne,
+            activeSeatIndices: bc.activeSeatIndices,
+            finishOrder: bc.finishOrder,
+            attackerSeatIndex: bc.attackerSeatIndex,
+            defenderSeatIndex: bc.defenderSeatIndex,
+            direction: bc.direction,
+            getCardCount: (idx) => room.seats[idx]?.cardCount ?? 0,
+          })
+        : [],
+    [bc, room.seats]
+  );
+  const bcCoAttackerIdx = bcActiveAttackers.find((idx) => idx !== myIdx) ?? null;
   const isBcAttackerTeam =
     !isSpectator &&
     bc !== null &&
     bc.phase === 'playing' &&
-    bc.attackerSeatIndex !== null &&
-    (isBcTeamPhase ? getTeamId(myIdx) === getTeamId(bc.attackerSeatIndex) : bc.attackerSeatIndex === myIdx) &&
-    !bc.finishOrder.includes(myIdx);
+    bcActiveAttackers.includes(myIdx);
   const isMyActiveAttack =
     !isSpectator &&
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     bc.allyFeedSeatIndex == null &&
     spotlightIdx === myIdx &&
@@ -312,6 +344,7 @@ export function OnlineRoomTable({
   const isMyAllyCanAsk =
     !isSpectator &&
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === myIdx &&
@@ -320,6 +353,7 @@ export function OnlineRoomTable({
   const isMyAllyAsking =
     !isSpectator &&
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === myIdx &&
@@ -328,26 +362,26 @@ export function OnlineRoomTable({
   const isMyAllyApproved =
     !isSpectator &&
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === myIdx &&
     bc.allyFeedStage === 'approved' &&
     !bc.bouts.some((b) => !b.defense);
-  const mateIdx = (myIdx + 2) % 4;
   const canPassAttackToMate =
     isMyActiveAttack &&
     bc !== null &&
     bc.bouts.length > 0 &&
-    isBcTeamPhase &&
-    !bc.finishOrder.includes(mateIdx) &&
-    (room.seats[mateIdx]?.cardCount ?? 0) > 0;
+    !bc.isOneVsOne &&
+    bcCoAttackerIdx !== null;
   const defenderCardCount =
     bc && bc.defenderSeatIndex !== null ? room.seats[bc.defenderSeatIndex]?.cardCount ?? 0 : 0;
   const isBcDefender =
-    !isSpectator && bc !== null && bc.phase === 'playing' && bc.defenderSeatIndex === myIdx;
+    !isSpectator && bc !== null && !bc.finishReveal && bc.phase === 'playing' && bc.defenderSeatIndex === myIdx;
   const isBcTakingParticipant =
     !isSpectator &&
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'taking' &&
     bc.defenderSeatIndex !== myIdx &&
     !bc.finishOrder.includes(myIdx) &&
@@ -358,6 +392,12 @@ export function OnlineRoomTable({
     const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
     return myCards.some((c) => ranks.has(c.rank));
   }, [isMyActiveAttack, bc, defenderCardCount, myCards]);
+
+  const canMyAllyFeedMatch = useMemo(() => {
+    if (!isMyAllyCanAsk || !bc || defenderCardCount <= 0) return false;
+    const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+    return myCards.some((c) => ranks.has(c.rank));
+  }, [isMyAllyCanAsk, bc, defenderCardCount, myCards]);
 
   const drawRevealEnabled =
     !isSpectator &&
@@ -421,6 +461,9 @@ export function OnlineRoomTable({
       if (bc.phase === 'inspect-hand' || bc.phase === 'draw-order' || bc.phase === 'choose-direction' || bc.phase === 'teammate-decision') {
         return null;
       }
+      if (bc.finishReveal) {
+        return { text: 'Đang hiển thị lá bài cuối trên bàn (5 giây)...', valid: true };
+      }
       if (bc.phase === 'taking') {
         if (bc.defenderSeatIndex === myIdx) {
           return { text: 'Bạn đang ôm bài · Chờ đồng đội & đối thủ gửi xong...', valid: null };
@@ -471,7 +514,9 @@ export function OnlineRoomTable({
       }
       if (isMyAllyCanAsk) {
         return {
-          text: 'Đồng đội đã đỡ hết! Bấm «Hỏi tấn đồng đội» nếu muốn xả bài (mở lại lượt đối thủ), hoặc bấm «Kết thúc đợt»',
+          text: canMyAllyFeedMatch
+            ? 'Đồng đội đã đỡ hết! Bấm «Hỏi tấn đồng đội» nếu muốn xả bài (mở lại lượt đối thủ), hoặc bấm «Kết thúc đợt»'
+            : 'Không có lá trùng cấp để tấn đồng đội — bấm «Kết thúc đợt» (hệ thống luôn hỏi để giữ kín bài)',
           valid: null,
         };
       }
@@ -521,7 +566,9 @@ export function OnlineRoomTable({
             text:
               bc.isOneVsOne || !canPassAttackToMate
                 ? 'Không còn lá cùng cấp — bấm «Kết thúc lượt» để bốc bài & đổi lượt'
-                : 'Không còn lá cùng cấp — bấm «Mời đồng đội» hoặc «Kết thúc lượt»',
+                : isBcTeamPhase
+                  ? 'Không còn lá cùng cấp — bấm «Mời đồng đội» hoặc «Kết thúc lượt»'
+                  : 'Không còn lá cùng cấp — bấm «Chuyển lượt tấn» hoặc «Kết thúc lượt»',
             valid: null,
           };
         }
@@ -529,7 +576,7 @@ export function OnlineRoomTable({
           text:
             bc.bouts.length === 0
               ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (tối đa ${defenderCardCount} lá)`
-              : `Tấn thêm cùng cấp trên bàn (tối đa ${defenderCardCount} lá)${!isBcTeamPhase ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
+              : `Tấn thêm cùng cấp trên bàn (tối đa ${defenderCardCount} lá)${!canPassAttackToMate ? ' hoặc Kết thúc lượt' : isBcTeamPhase ? ', Mời đồng đội hoặc Kết thúc lượt' : ', Chuyển lượt tấn hoặc Kết thúc lượt'}`,
           valid: null,
         };
       }
@@ -537,8 +584,9 @@ export function OnlineRoomTable({
         if (bc.bouts.some((b) => !b.defense)) {
           return { text: 'Đợi đối thủ đỡ xong hoặc bấm Ôm bài...', valid: null };
         }
-        const mateName = spotlightIdx !== null ? room.seats[spotlightIdx]?.name ?? 'Đồng đội' : 'Đồng đội';
-        return { text: `Đang tới lượt ${mateName} tấn hoặc chuyển lượt cho bạn...`, valid: null };
+        const fallbackLabel = isBcTeamPhase ? 'Đồng đội' : 'Người chơi khác';
+        const attName = spotlightIdx !== null ? room.seats[spotlightIdx]?.name ?? fallbackLabel : fallbackLabel;
+        return { text: `Đang tới lượt ${attName} tấn hoặc chuyển lượt cho bạn...`, valid: null };
       }
       return { text: 'Đợi lượt tấn công / phòng thủ...', valid: null };
     }
@@ -582,7 +630,7 @@ export function OnlineRoomTable({
       text: res.isChop ? `${res.combo.label} · CHẶT ĐƯỢC!` : `${res.combo.label} · Hợp lệ`,
       valid: true,
     };
-  }, [room, bc, spotlightIdx, isMyActiveAttack, isMyAllyCanAsk, isMyAllyAsking, isMyAllyApproved, canAttackerAddMore, canPassAttackToMate, isBcDefender, isBcAttackerTeam, defenderCardCount, undefendedBouts, defensePairs.length, isMyTurn, myIdx, phomAnalysis, selectedCards]);
+  }, [room, bc, spotlightIdx, isMyActiveAttack, isMyAllyCanAsk, canMyAllyFeedMatch, isMyAllyAsking, isMyAllyApproved, canAttackerAddMore, canPassAttackToMate, isBcDefender, isBcAttackerTeam, defenderCardCount, undefendedBouts, defensePairs.length, isMyTurn, myIdx, phomAnalysis, selectedCards]);
 
   const canPlaySelected = useMemo(() => {
     if (room.mode === 'baichu' && bc) {
@@ -631,10 +679,14 @@ export function OnlineRoomTable({
 
   const handleToggleMic = async () => {
     cardSfx.unlock();
+    if (isSpectator) {
+      onNotify('Chỉ 4 người đang ngồi chơi mới có thể bật Mic thoại.');
+      return;
+    }
     const mgr = voiceRef.current;
     if (!mgr) return;
 
-    if (!mgr.hasMic()) {
+    if (!mgr.isJoined()) {
       const res = await mgr.joinVoice(socket, user.id);
       if (!res.ok) {
         onNotify(res.error);
@@ -645,8 +697,8 @@ export function OnlineRoomTable({
       const st = mgr.getStatus();
       onNotify(
         st.provider.includes('cloudflare')
-          ? 'Đã bật Mic thoại HD (Cloudflare TURN).'
-          : 'Đã bật Mic thoại WebRTC trong phòng.'
+          ? 'Đã bật Mic thoại (Cloudflare TURN).'
+          : 'Đã bật Mic thoại trong phòng.'
       );
       return;
     }
@@ -656,24 +708,15 @@ export function OnlineRoomTable({
     setMicMuted(nextMuted);
   };
 
-  const hasOtherMicActive = useMemo(
-    () =>
-      room.seats.some(
-        (s) => s !== null && !s.isBot && s.playerId !== user.id && s.voiceJoined && !s.micMuted
-      ) ||
-      room.spectators.some(
-        (sp) => sp.playerId !== user.id && sp.voiceJoined && !sp.micMuted
-      ),
-    [room.seats, room.spectators, user.id]
-  );
-
   useEffect(() => {
     const mgr = voiceRef.current;
     if (!mgr) return;
-    if (hasOtherMicActive && !mgr.isSessionActive()) {
-      void mgr.joinListenOnly(socket, user.id);
+    if (isSpectator && mgr.isSessionActive()) {
+      mgr.leaveVoice();
+      setVoiceJoined(false);
+      setMicMuted(false);
     }
-  }, [hasOtherMicActive, socket, user.id]);
+  }, [isSpectator]);
 
   const handleSortHand = () => {
     cardSfx.unlock();
@@ -1209,7 +1252,7 @@ export function OnlineRoomTable({
                 )}
               </p>
             </div>
-            {voiceStatus?.joined && voiceStatus.totalPeers > 0 && (
+            {!isSpectator && voiceStatus?.joined && voiceStatus.totalPeers > 0 && (
               <span
                 className={`ml-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${
                   voiceStatus.connectedPeers > 0
@@ -1218,7 +1261,7 @@ export function OnlineRoomTable({
                 }`}
               >
                 {voiceStatus.connectedPeers > 0
-                  ? `${voiceStatus.hasMic ? 'HD' : 'Nghe'} · ${voiceStatus.connectedPeers} người`
+                  ? `Thoại · ${voiceStatus.connectedPeers} người`
                   : 'Đang nối...'}
               </span>
             )}
@@ -1241,6 +1284,16 @@ export function OnlineRoomTable({
                   Chế độ Xem · {room.matchSettings?.allowSpectatorReveal ? 'Mở bài 4 nhà' : 'Úp bài kín'}
                 </span>
               </div>
+              {room.phase === 'ended' && room.winner && endedModalDismissed && (
+                <button
+                  type="button"
+                  onClick={() => setEndedModalDismissed(false)}
+                  className="interactive-btn flex min-h-[40px] items-center gap-1.5 rounded-full border border-amber-300/50 bg-amber-500/20 px-3.5 py-1.5 text-xs font-bold text-amber-200 mland:min-h-[32px] mland:py-1 mland:text-[11px]"
+                >
+                  <Award className="h-3.5 w-3.5" />
+                  <span>Xem kết quả</span>
+                </button>
+              )}
               {room.phase !== 'playing' && emptySeatCount > 0 && (
                 <button
                   type="button"
@@ -1249,6 +1302,40 @@ export function OnlineRoomTable({
                 >
                   <UserCheck className="h-3.5 w-3.5" />
                   <span>Ngồi vào bàn chơi</span>
+                </button>
+              )}
+            </div>
+          ) : room.phase === 'ended' && room.winner && endedModalDismissed ? (
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEndedModalDismissed(false)}
+                className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-amber-300/50 bg-amber-500/20 px-3.5 py-2 text-xs font-bold text-amber-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+              >
+                <Award className="h-3.5 w-3.5" />
+                <span>Xem kết quả</span>
+              </button>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={() => emitAck('room:start')}
+                  className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>{room.matchChampion ? 'Trận mới' : 'Chia ván mới'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => emitAck('room:ready')}
+                  className={`interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full px-4 py-2 text-xs font-extrabold uppercase shadow-lg mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px] ${
+                    seatBottom?.isReady
+                      ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
+                  }`}
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{seatBottom?.isReady ? 'Đã sẵn sàng' : 'Sẵn sàng ván sau'}</span>
                 </button>
               )}
             </div>
@@ -1330,7 +1417,7 @@ export function OnlineRoomTable({
                           className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                         >
                           <Users className="h-3.5 w-3.5" />
-                          <span>Mời đồng đội</span>
+                          <span>{isBcTeamPhase ? 'Mời đồng đội' : 'Chuyển lượt tấn'}</span>
                         </button>
                       )}
 
@@ -1368,7 +1455,9 @@ export function OnlineRoomTable({
                       <button
                         type="button"
                         onClick={() => emitAck('baichu:done-attack')}
-                        className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                        className={`interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px] ${
+                          !canMyAllyFeedMatch ? 'animate-pulse' : ''
+                        }`}
                       >
                         <Check className="h-3.5 w-3.5" />
                         <span>Kết thúc đợt</span>
@@ -1376,8 +1465,9 @@ export function OnlineRoomTable({
 
                       <button
                         type="button"
+                        disabled={!canMyAllyFeedMatch}
                         onClick={() => emitAck('baichu:ally-ask')}
-                        className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                        className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
                       >
                         <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                         <span>Hỏi tấn đồng đội</span>
@@ -1519,21 +1609,33 @@ export function OnlineRoomTable({
 
         {/* ROUND ENDED SUMMARY MODAL */}
         <AnimatePresence>
-          {room.phase === 'ended' && room.winner && (
+          {room.phase === 'ended' && room.winner && !endedModalDismissed && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+              onClick={() => setEndedModalDismissed(true)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
             >
               <motion.div
                 initial={{ scale: 0.9, opacity: 0, y: 12 }}
                 animate={{ scale: 1, opacity: 1, y: 0 }}
                 exit={{ scale: 0.94, opacity: 0 }}
-                className="max-h-[calc(100dvh-20px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl mland:max-w-md mland:p-3.5"
+                onClick={(e) => e.stopPropagation()}
+                className="relative max-h-[calc(100dvh-20px)] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-5 text-center shadow-2xl mland:max-w-lg mland:p-3.5"
               >
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15 text-amber-300">
-                  {room.matchChampion ? <Trophy className="h-7 w-7" /> : <Award className="h-7 w-7" />}
+                <button
+                  type="button"
+                  onClick={() => setEndedModalDismissed(true)}
+                  aria-label="Đóng bảng kết quả"
+                  title="Đóng để xem bàn bài"
+                  className="interactive-btn absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/10 text-stone-200 hover:bg-white/20"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15 text-amber-300">
+                  {room.matchChampion ? <Trophy className="h-6 w-6" /> : <Award className="h-6 w-6" />}
                 </div>
                 <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-emerald-300">
                   Ván {Math.max(1, room.matchRoundNumber)} · {formatMatchTargetLabel(room.matchSettings)}
@@ -1548,6 +1650,26 @@ export function OnlineRoomTable({
                 <p className="mt-1 text-xs font-medium text-stone-300">
                   {room.matchChampion ? room.matchChampion.subtitle : room.winner.reason}
                 </p>
+
+                {(room.mode === 'tlmn' || room.mode === 'sam') && room.currentTrick.length > 0 && (
+                  <div className="mt-3 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-2.5 text-center">
+                    <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                      Bài về nhất ({room.winner.name})
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center -space-x-2">
+                      {room.currentTrick.map((c) => (
+                        <PlayingCard
+                          key={c.id}
+                          card={c}
+                          fourColor={fourColor}
+                          showHeoLabel={false}
+                          size="xs"
+                          elevation="table"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {room.matchChampion && (
                   <div className="mt-3 rounded-2xl border border-amber-300/50 bg-amber-500/15 p-3 text-left text-xs">
@@ -1568,16 +1690,28 @@ export function OnlineRoomTable({
                 )}
 
                 {room.winner.standings && (
-                  <div className="mt-3 space-y-1.5 rounded-2xl border border-white/10 bg-black/35 p-3 text-left text-xs">
+                  <div className="mt-3 space-y-2 rounded-2xl border border-white/10 bg-black/35 p-3 text-left text-xs">
                     {room.winner.standings.map((st, idx) => {
                       const targetPts = room.matchSettings?.targetPoints ?? null;
                       const totalPts = st.totalMatchPoints ?? 0;
                       const pct = targetPts ? Math.min(100, Math.round((totalPts / targetPts) * 100)) : 0;
+                      const matchingSeat = room.seats.find((s) => s?.name === st.name);
+                      const handStatus =
+                        room.mode === 'phom'
+                          ? `${st.points}đ rác`
+                          : st.points === 0
+                            ? 'Hết bài'
+                            : `còn ${st.points} lá`;
                       return (
                         <div key={idx} className="space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-stone-100">{st.name}</span>
-                            <div className="flex items-center gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate font-semibold text-stone-100">{st.name}</span>
+                              <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-stone-300">
+                                {handStatus}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
                               <span
                                 className={`font-bold ${
                                   st.delta > 0 ? 'text-emerald-300' : 'text-stone-400'
@@ -1591,6 +1725,20 @@ export function OnlineRoomTable({
                               </span>
                             </div>
                           </div>
+                          {matchingSeat && matchingSeat.cards.length > 0 && (
+                            <div className="flex flex-wrap items-center -space-x-3 pt-0.5">
+                              {matchingSeat.cards.map((c) => (
+                                <PlayingCard
+                                  key={c.id}
+                                  card={c}
+                                  fourColor={fourColor}
+                                  showHeoLabel={false}
+                                  size="xs"
+                                  elevation="table"
+                                />
+                              ))}
+                            </div>
+                          )}
                           {targetPts !== null && (
                             <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
                               <div
@@ -1605,7 +1753,15 @@ export function OnlineRoomTable({
                   </div>
                 )}
 
-                <div className="mt-5 flex flex-col gap-2">
+                <div className="mt-4 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEndedModalDismissed(true)}
+                    className="interactive-btn flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-bold text-sky-200"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>Xem bàn bài</span>
+                  </button>
                   {isSpectator ? (
                     <>
                       {emptySeatCount > 0 ? (
