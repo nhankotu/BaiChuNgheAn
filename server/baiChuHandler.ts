@@ -1715,7 +1715,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
     room.botTimer = setTimeout(() => {
       const pick = crypto.randomInt(1, bc.drawPool.length + 1);
       handleBaiChuPickDraw(room, seat.playerId, pick);
-    }, 1050);
+    }, 1450);
     return;
   }
 
@@ -1726,7 +1726,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
     room.botTimer = setTimeout(() => {
       const dir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
       handleBaiChuChooseDirection(room, seat.playerId, dir);
-    }, 480);
+    }, 1350);
     return;
   }
 
@@ -1736,7 +1736,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
     if (!seat || !seat.isBot) return;
     room.botTimer = setTimeout(() => {
       handleBaiChuTeammateChoice(room, seat.playerId, 'continue');
-    }, 550);
+    }, 1500);
     return;
   }
 
@@ -1766,7 +1766,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
       } else {
         handleBaiChuDonePile(room, seat.playerId);
       }
-    }, 360);
+    }, 1250);
     return;
   }
 
@@ -1785,7 +1785,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
         } else {
           handleBaiChuTake(room, defSeat.playerId);
         }
-      }, 380 + refillWait);
+      }, 1350 + refillWait);
       return;
     }
 
@@ -1812,7 +1812,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
             defSeat.cards.length >= 2 &&
             defSeat.cards.some((c) => c.suit === bc.trumpSuit || c.rank >= 11);
           handleBaiChuAllyRespond(room, defSeat.playerId, allyNearlyOut || defStrong);
-        }, 550 + refillWait);
+        }, 1350 + refillWait);
         return;
       }
 
@@ -1844,7 +1844,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
           } else {
             handleBaiChuDoneAttack(room, feedSeat.playerId);
           }
-        }, 600 + refillWait);
+        }, 1400 + refillWait);
         return;
       }
 
@@ -1879,7 +1879,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
           } else {
             handleBaiChuDoneAttack(room, feedSeat.playerId);
           }
-        }, 550 + refillWait);
+        }, 1350 + refillWait);
         return;
       }
       return;
@@ -1902,7 +1902,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
     const willDoneAttack =
       previewWave.length === 0 &&
       !(bc.bouts.length === 0 && maxWave > 0 && pickBotBaiChuAttack(attSeat.cards, bc.bouts, bc.pileOnCards, bc.trumpSuit!));
-    const attackDelay = (willDoneAttack && bc.bouts.length > 0 ? 950 : 420) + refillWait;
+    const attackDelay = (willDoneAttack && bc.bouts.length > 0 ? 1500 : 1350) + refillWait;
 
     room.botTimer = setTimeout(() => {
       if (room.phase !== 'playing' || room.baiChu?.phase !== 'playing') return;

@@ -1649,7 +1649,7 @@ export class RoomManager {
       } else {
         this.executePassOnSeat(room, seat);
       }
-    }, 820);
+    }, 1350);
   }
 
   private asBaiChuContext(room: ServerRoom): BaiChuRoomContext {

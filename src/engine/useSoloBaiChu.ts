@@ -1067,7 +1067,7 @@ export function useSoloBaiChu(
         const idx = bc.drawTurnSeatIndex;
         timerRef.current = window.setTimeout(() => {
           pickDraw(idx, Math.floor(Math.random() * bc.drawRemaining) + 1);
-        }, 1050);
+        }, 1450);
       }
       return;
     }
@@ -1075,12 +1075,12 @@ export function useSoloBaiChu(
     if (bc.phase === 'choose-direction' && bc.leaderSeatIndex !== null && state.seats[bc.leaderSeatIndex]?.isBot) {
       timerRef.current = window.setTimeout(() => {
         chooseDirection(Math.random() < 0.5 ? 1 : -1);
-      }, 480);
+      }, 1350);
       return;
     }
 
     if (bc.phase === 'teammate-decision' && bc.teammateDecisionSeatIndex !== null && state.seats[bc.teammateDecisionSeatIndex]?.isBot) {
-      timerRef.current = window.setTimeout(() => teammateChoice('continue'), 550);
+      timerRef.current = window.setTimeout(() => teammateChoice('continue'), 1500);
       return;
     }
 
@@ -1104,7 +1104,7 @@ export function useSoloBaiChu(
           );
           if (wave.length > 0) pileOnCards(botIdx, wave.map((c) => c.id));
           else donePile(botIdx);
-        }, 360);
+        }, 1250);
       }
       return;
     }
@@ -1119,7 +1119,7 @@ export function useSoloBaiChu(
           const move = pickBotBaiChuDefense(state.seats[defIdx].cards, undefended.attack, bc.trumpSuit!);
           if (move) defendCard(undefended.id, move.id);
           else takeCards();
-        }, 380 + refillWait);
+        }, 1350 + refillWait);
         return;
       }
 
@@ -1136,7 +1136,7 @@ export function useSoloBaiChu(
               defSeat.cards.length >= 2 &&
               defSeat.cards.some((c) => c.suit === bc.trumpSuit || c.rank >= 11);
             respondAllyFeed(allyNearlyOut || defStrong);
-          }, 550 + refillWait);
+          }, 1350 + refillWait);
           return;
         }
 
@@ -1156,7 +1156,7 @@ export function useSoloBaiChu(
                 : undefined;
             if (canWinNow || safeDump) askAllyFeed(feedIdx);
             else doneAttack(feedIdx);
-          }, 600 + refillWait);
+          }, 1400 + refillWait);
           return;
         }
 
@@ -1177,7 +1177,7 @@ export function useSoloBaiChu(
             const chosen = canWinNow ? feedSeat.cards.find((c) => ranks.has(c.rank)) : safeDump;
             if (chosen) attackCards(feedIdx, [chosen.id]);
             else doneAttack(feedIdx);
-          }, 550 + refillWait);
+          }, 1350 + refillWait);
           return;
         }
         return;
@@ -1197,7 +1197,7 @@ export function useSoloBaiChu(
         const willDoneAttack =
           previewWave.length === 0 &&
           !(bc.bouts.length === 0 && maxWave > 0 && pickBotBaiChuAttack(state.seats[botAtt].cards, bc.bouts, bc.pileOnCards, bc.trumpSuit!));
-        const attackDelay = (willDoneAttack && bc.bouts.length > 0 ? 950 : 420) + refillWait;
+        const attackDelay = (willDoneAttack && bc.bouts.length > 0 ? 1500 : 1350) + refillWait;
 
         timerRef.current = window.setTimeout(() => {
           const curDefLen = state.seats[bc.defenderSeatIndex!]?.cards.length ?? 0;

@@ -233,7 +233,7 @@ export function BaiChuCenter({
         <motion.div
           initial={{ opacity: 0, scale: 0.94 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="z-20 w-full max-w-md rounded-2xl border border-amber-300/40 bg-[#081512]/92 p-3.5 text-center shadow-2xl backdrop-blur-xl sm:p-4 mland:max-w-[440px] mland:p-2.5"
+          className="z-20 max-h-[calc(100dvh-96px)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-amber-300/40 bg-[#081512]/92 p-3.5 text-center shadow-2xl backdrop-blur-xl sm:p-4 mland:max-h-[calc(100dvh-76px)] mland:max-w-[440px] mland:p-2.5"
         >
           <div className="flex items-center justify-center gap-1.5 text-amber-200">
             <Eye className="h-4 w-4 text-emerald-300" />
@@ -266,7 +266,7 @@ export function BaiChuCenter({
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="z-20 w-full max-w-md rounded-2xl border border-amber-300/40 bg-[#081512]/92 p-3.5 text-center shadow-2xl backdrop-blur-xl sm:p-4 mland:max-w-[460px] mland:p-2.5"
+          className="z-20 max-h-[calc(100dvh-96px)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-amber-300/40 bg-[#081512]/92 p-3.5 text-center shadow-2xl backdrop-blur-xl sm:p-4 mland:max-h-[calc(100dvh-76px)] mland:max-w-[460px] mland:p-2.5"
         >
           <p className="font-display text-sm font-bold text-amber-200 sm:text-base mland:text-xs">
             Ván 1: Bốc Thăm Trên Nọc Chọn Người Tấn Đầu (Không xét Chủ)
@@ -380,7 +380,7 @@ export function BaiChuCenter({
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="z-20 w-full max-w-sm rounded-2xl border border-amber-300/45 bg-[#081512]/92 p-4 text-center shadow-2xl backdrop-blur-xl mland:p-2.5"
+          className="z-20 max-h-[calc(100dvh-96px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-amber-300/45 bg-[#081512]/92 p-4 text-center shadow-2xl backdrop-blur-xl mland:max-h-[calc(100dvh-76px)] mland:p-2.5"
         >
           <div className="flex items-center justify-center gap-1.5 text-amber-200">
             <Crown className="h-4 w-4" />
@@ -461,7 +461,7 @@ export function BaiChuCenter({
             baiChu.bouts.every((b) => b.defense !== null) &&
             (baiChu.allyFeedStage === 'asking' ? (
               mySeatIndex === baiChu.defenderSeatIndex ? (
-                <div className="z-20 mb-1.5 flex max-w-md flex-col items-center gap-1.5 rounded-2xl border border-cyan-400/65 bg-[#081b24]/95 px-4 py-2 text-center shadow-2xl backdrop-blur-xl mland:px-3 mland:py-1.5">
+                <div className="z-20 mb-1.5 flex max-h-[calc(100dvh-96px)] max-w-md flex-col items-center gap-1.5 overflow-y-auto overscroll-contain rounded-2xl border border-cyan-400/65 bg-[#081b24]/95 px-4 py-2 text-center shadow-2xl backdrop-blur-xl mland:px-3 mland:py-1.5">
                   <p className="text-xs font-extrabold text-cyan-200 mland:text-[11px]">
                     Đồng đội {allyFeedName} hỏi: &laquo;Tôi muốn tấn bạn để xả bài!&raquo;
                   </p>
@@ -610,7 +610,7 @@ export function BaiChuCenter({
         <motion.div
           initial={{ opacity: 0, scale: 0.94 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="z-20 w-full max-w-sm rounded-2xl border border-amber-300/50 bg-[#081512]/95 p-4 text-center shadow-2xl backdrop-blur-xl mland:p-2.5"
+          className="z-20 max-h-[calc(100dvh-96px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-amber-300/50 bg-[#081512]/95 p-4 text-center shadow-2xl backdrop-blur-xl mland:max-h-[calc(100dvh-76px)] mland:p-2.5"
         >
           <p className="font-display text-sm font-bold text-amber-200 sm:text-base mland:text-xs">
             Đồng đội đã về nhất!

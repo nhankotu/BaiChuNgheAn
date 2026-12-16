@@ -1493,7 +1493,7 @@ export function OnlineRoomTable({
                 initial={{ scale: 0.9, opacity: 0, y: 12 }}
                 animate={{ scale: 1, opacity: 1, y: 0 }}
                 exit={{ scale: 0.94, opacity: 0 }}
-                className="w-full max-w-sm rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl"
+                className="max-h-[calc(100dvh-20px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl mland:max-w-md mland:p-3.5"
               >
                 <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15 text-amber-300">
                   {room.matchChampion ? <Trophy className="h-7 w-7" /> : <Award className="h-7 w-7" />}
@@ -1670,7 +1670,7 @@ export function OnlineRoomTable({
                 exit={{ scale: 0.94, opacity: 0, y: 8 }}
                 transition={{ duration: 0.16, ease: 'easeOut' }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-sm rounded-3xl border border-amber-300/45 bg-gradient-to-b from-[#172133] to-[#0b101b] p-5 text-center shadow-2xl mland:max-w-md mland:p-4"
+                className="max-h-[calc(100dvh-20px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/45 bg-gradient-to-b from-[#172133] to-[#0b101b] p-5 text-center shadow-2xl mland:max-w-md mland:p-3.5"
               >
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-400/45 bg-rose-500/15 text-rose-300 mland:h-10 mland:w-10">
                   <LogOut className="h-6 w-6 mland:h-5 mland:w-5" />

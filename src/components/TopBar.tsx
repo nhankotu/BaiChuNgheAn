@@ -12,6 +12,7 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { FxBurst, GameMode, TableTheme } from '../types/card';
 import { toggleFullscreenLandscape } from '../utils/orientation';
@@ -286,10 +287,26 @@ export function TopBar({
         </button>
 
         {openMenu && (
-          <div className="absolute right-0 top-12 z-50 w-64 rounded-2xl border border-amber-300/30 bg-[#0b1322]/95 p-3.5 text-left shadow-2xl backdrop-blur-xl">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-              Mặt bàn nỉ hoàng gia
-            </p>
+          <>
+            <div
+              onClick={() => setOpenMenu(false)}
+              aria-hidden="true"
+              className="fixed inset-0 z-40"
+            />
+            <div className="absolute right-0 top-12 z-50 max-h-[calc(100dvh-56px)] w-64 overflow-y-auto overscroll-contain rounded-2xl border border-amber-300/30 bg-[#0b1322]/95 p-3.5 text-left shadow-2xl backdrop-blur-xl mland:top-9 mland:p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                  Mặt bàn nỉ hoàng gia
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setOpenMenu(false)}
+                  aria-label="Đóng tùy chỉnh"
+                  className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 text-stone-300 hover:bg-white/20"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             <div className="mt-2 grid grid-cols-3 gap-1.5">
               {THEMES.map((t) => (
                 <button
@@ -371,7 +388,8 @@ export function TopBar({
                 </div>
               </div>
             )}
-          </div>
+            </div>
+          </>
         )}
       </div>
     </header>
