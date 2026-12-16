@@ -1191,6 +1191,9 @@ export function handleBaiChuPassAttack(
   if (!seat || bc.activeAttackerSeatIndex !== seat.seatIndex) {
     return { ok: false, error: 'Hiện không phải lượt tấn của bạn.' };
   }
+  if (bc.bouts.length === 0) {
+    return { ok: false, error: 'Bạn phải tự ra bài tấn mở đợt đầu tiên trước khi chuyển lượt cho đồng đội.' };
+  }
   if (bc.bouts.some((b) => !b.defense)) {
     return { ok: false, error: 'Đang chờ đối thủ đỡ xong đợt hiện tại.' };
   }

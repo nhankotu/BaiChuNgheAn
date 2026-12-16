@@ -9,6 +9,7 @@ import {
   Eye,
   Hand,
   Lightbulb,
+  LogOut,
   Mic,
   MicOff,
   Play,
@@ -110,6 +111,22 @@ export function OnlineRoomTable({
   const [portraitDismissed, setPortraitDismissed] = useState(false);
   const [turnSecondsLeft, setTurnSecondsLeft] = useState<number | null>(null);
   const [visibleFx, setVisibleFx] = useState<FxBurst | null>(null);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (!leaveConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLeaveConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [leaveConfirmOpen]);
+
+  const handleConfirmLeave = () => {
+    setLeaveConfirmOpen(false);
+    voiceRef.current?.leaveVoice();
+    onLeaveRoom();
+  };
 
   const voiceRef = useRef<VoiceMeshManager | null>(null);
   const [voiceJoined, setVoiceJoined] = useState(false);
@@ -320,6 +337,7 @@ export function OnlineRoomTable({
   const canPassAttackToMate =
     isMyActiveAttack &&
     bc !== null &&
+    bc.bouts.length > 0 &&
     isBcTeamPhase &&
     !bc.finishOrder.includes(mateIdx) &&
     (room.seats[mateIdx]?.cardCount ?? 0) > 0;
@@ -510,7 +528,7 @@ export function OnlineRoomTable({
         return {
           text:
             bc.bouts.length === 0
-              ? `Chọn 1 hoặc nhiều lá cùng cấp để mở đợt (tối đa ${defenderCardCount} lá)${!isBcTeamPhase ? '' : ', hoặc Mời đồng đội'}`
+              ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (tối đa ${defenderCardCount} lá)`
               : `Tấn thêm cùng cấp trên bàn (tối đa ${defenderCardCount} lá)${!isBcTeamPhase ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
           valid: null,
         };
@@ -812,10 +830,7 @@ export function OnlineRoomTable({
             isSpectator,
             spectatorCount: room.spectators.length,
             matchTargetLabel: formatMatchTargetLabel(room.matchSettings),
-            onLeaveRoom: () => {
-              voiceRef.current?.leaveVoice();
-              onLeaveRoom();
-            },
+            onLeaveRoom: () => setLeaveConfirmOpen(true),
             onToggleChat: () => {
               setChatOpen((v) => !v);
               setUnreadChat(0);
@@ -1630,6 +1645,73 @@ export function OnlineRoomTable({
                       <span>{seatBottom?.isReady ? 'Đã Sẵn Sàng Ván Sau' : 'Sẵn Sàng Ván Sau'}</span>
                     </button>
                   )}
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* LEAVE ROOM CONFIRMATION MODAL */}
+        <AnimatePresence>
+          {leaveConfirmOpen && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setLeaveConfirmOpen(false)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            >
+              <motion.div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="leave-room-title"
+                initial={{ scale: 0.92, opacity: 0, y: 10 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.94, opacity: 0, y: 8 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-sm rounded-3xl border border-amber-300/45 bg-gradient-to-b from-[#172133] to-[#0b101b] p-5 text-center shadow-2xl mland:max-w-md mland:p-4"
+              >
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-400/45 bg-rose-500/15 text-rose-300 mland:h-10 mland:w-10">
+                  <LogOut className="h-6 w-6 mland:h-5 mland:w-5" />
+                </div>
+                <h2
+                  id="leave-room-title"
+                  className="font-display mt-3 text-lg font-bold text-amber-100 mland:mt-2 mland:text-base"
+                >
+                  Rời phòng về Sảnh?
+                </h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-stone-300 mland:mt-1 mland:text-[11px]">
+                  {isSpectator ? (
+                    <>
+                      Bạn đang xem phòng <strong className="text-amber-200">{room.code}</strong>. Bạn có chắc muốn rời phòng về sảnh không?
+                    </>
+                  ) : room.phase === 'playing' ? (
+                    <>
+                      Ván đấu tại phòng <strong className="text-amber-200">{room.code}</strong> đang diễn ra! Nếu rời phòng lúc này, ván chơi có thể bị gián đoạn. Bạn có chắc muốn thoát không?
+                    </>
+                  ) : (
+                    <>
+                      Bạn có chắc muốn rời phòng <strong className="text-amber-200">{room.code}</strong> về sảnh không?
+                    </>
+                  )}
+                </p>
+
+                <div className="mt-4 grid grid-cols-2 gap-2.5 mland:mt-3">
+                  <button
+                    type="button"
+                    onClick={() => setLeaveConfirmOpen(false)}
+                    className="interactive-btn min-h-[42px] rounded-full border border-white/15 bg-white/10 px-4 py-2 text-xs font-bold text-stone-100 hover:bg-white/15 mland:min-h-[36px]"
+                  >
+                    Ở lại bàn
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmLeave}
+                    className="interactive-btn min-h-[42px] rounded-full border border-rose-400/60 bg-gradient-to-r from-rose-500 to-red-600 px-4 py-2 text-xs font-extrabold text-white shadow-lg mland:min-h-[36px]"
+                  >
+                    Xác nhận rời phòng
+                  </button>
                 </div>
               </motion.div>
             </motion.div>

@@ -661,7 +661,7 @@ export function useSoloBaiChu(
   const passAttackToTeammate = useCallback((seatIndex: number) => {
     cardSfx.playCardTap(true);
     setState((cur) => {
-      if (!cur || cur.baiChu.isOneVsOne || cur.baiChu.finishOrder.length > 0 || cur.baiChu.phase !== 'playing' || cur.baiChu.bouts.some((b) => !b.defense)) return cur;
+      if (!cur || cur.baiChu.isOneVsOne || cur.baiChu.finishOrder.length > 0 || cur.baiChu.phase !== 'playing' || cur.baiChu.bouts.length === 0 || cur.baiChu.bouts.some((b) => !b.defense)) return cur;
       if (cur.baiChu.activeAttackerSeatIndex !== seatIndex) return cur;
       const mateIdx = getTeammateSeat(seatIndex);
       if (cur.baiChu.finishOrder.includes(mateIdx) || cur.seats[mateIdx].cards.length === 0) return cur;

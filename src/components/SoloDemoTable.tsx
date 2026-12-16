@@ -313,6 +313,7 @@ export function SoloDemoTable({
   const bcCanPassToMate =
     isBcMyActiveAttack &&
     bc !== null &&
+    bc.bouts.length > 0 &&
     isBcTeamPhase &&
     bcState !== null &&
     !bc.finishOrder.includes(2) &&
@@ -502,7 +503,7 @@ export function SoloDemoTable({
         return {
           text:
             bc.bouts.length === 0
-              ? `Chọn 1 hoặc nhiều lá cùng cấp mở đợt (tối đa ${bcDefenderCardCount} lá)${!isBcTeamPhase ? '' : ', hoặc Mời đồng đội'}`
+              ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (tối đa ${bcDefenderCardCount} lá)`
               : `Tấn thêm cùng cấp trên bàn (tối đa ${bcDefenderCardCount} lá)${!isBcTeamPhase ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
           valid: null,
         };
