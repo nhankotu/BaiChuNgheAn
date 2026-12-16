@@ -570,8 +570,13 @@ io.on('connection', (socket) => {
    * WEBRTC MESH VOICE SIGNALING (Max 4 peers per room)
    * ====================================================================== */
 
-  socket.on('rtc:join-voice', () => {
-    const room = roomManager.setVoiceState(user.id, { voiceJoined: true, micMuted: false });
+  socket.on('rtc:join-voice', (payload?: { listenOnly?: boolean }) => {
+    const listenOnly = Boolean(payload?.listenOnly);
+    const room = roomManager.setVoiceState(user.id, {
+      voiceJoined: true,
+      micMuted: listenOnly,
+      isSpeaking: false,
+    });
     if (!room) return;
     const voiceParticipants = [
       ...room.seats.filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isBot && s.voiceJoined && s.playerId !== user.id && s.socketId)),
