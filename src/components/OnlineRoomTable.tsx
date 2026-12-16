@@ -3,6 +3,7 @@ import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import {
   ArrowUpDown,
   Award,
+  Bot,
   Check,
   Clock,
   Crown,
@@ -21,6 +22,7 @@ import {
   Trophy,
   UserCheck,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
@@ -75,6 +77,7 @@ import { WaitingRoomOverlay } from './WaitingRoomOverlay';
 
 interface OnlineRoomTableProps {
   socket: Socket;
+  socketConnected?: boolean;
   user: UserProfile;
   room: ClientRoomState;
   theme: TableTheme;
@@ -89,6 +92,7 @@ interface OnlineRoomTableProps {
 
 export function OnlineRoomTable({
   socket,
+  socketConnected = true,
   user,
   room,
   theme,
@@ -687,7 +691,7 @@ export function OnlineRoomTable({
     if (!mgr) return;
 
     if (!mgr.isJoined()) {
-      const res = await mgr.joinVoice(socket, user.id);
+      const res = await mgr.joinVoice(socket, user.id, user.token);
       if (!res.ok) {
         onNotify(res.error);
         return;
@@ -834,6 +838,7 @@ export function OnlineRoomTable({
           declaredSam: s.declaredSam,
           isSpeaking: s.isSpeaking,
           isBot: s.isBot,
+          botControlled: s.botControlled,
           isHost: s.isHost,
           isReady: s.isReady,
           connected: s.connected,
@@ -935,6 +940,13 @@ export function OnlineRoomTable({
           )}
 
           {/* Live Match Scoreboard Strip */}
+          {!socketConnected && (
+            <div className="pointer-events-none relative z-30 mx-auto mt-1 flex items-center gap-1.5 rounded-full border border-rose-400/70 bg-rose-950/95 px-3 py-0.5 text-[10px] font-extrabold text-rose-100 shadow-lg backdrop-blur-md">
+              <WifiOff className="h-3 w-3 animate-pulse text-rose-300" />
+              <span>Mất kết nối mạng — đang tự động kết nối lại...</span>
+            </div>
+          )}
+
           {room.phase !== 'waiting' && (
             <div className="pointer-events-none relative z-20 mx-auto mt-1 flex max-w-[92%] flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/25 bg-black/55 px-3 py-0.5 text-[10px] font-bold text-amber-100 backdrop-blur-md mland:mt-0.5 mland:py-0 mland:text-[9px]">
               <Trophy className="h-3 w-3 text-amber-300" />
@@ -963,6 +975,19 @@ export function OnlineRoomTable({
             </div>
           )}
 
+          {room.phase === 'playing' && room.seats.some((s) => s?.botControlled) && (
+            <div className="pointer-events-none relative z-20 mx-auto mt-1 flex items-center gap-1.5 rounded-full border border-cyan-300/60 bg-cyan-950/90 px-3 py-0.5 text-[10px] font-extrabold text-cyan-200 shadow-md backdrop-blur-md mland:text-[9px]">
+              <Bot className="h-3 w-3 text-cyan-300" />
+              <span>
+                Bot đang đánh thay:{' '}
+                {room.seats
+                  .filter((s): s is ClientSeatView => Boolean(s?.botControlled))
+                  .map((s) => s.name)
+                  .join(', ')}
+              </span>
+            </div>
+          )}
+
           {/* TOP SEAT */}
           <div className="relative z-10 flex w-full justify-center pt-1.5 sm:pt-2.5 mland:pt-0.5">
             {(room.phase === 'waiting' || seatTop) && (
@@ -972,11 +997,15 @@ export function OnlineRoomTable({
                 isWaiting={room.phase === 'waiting'}
                 mode={room.mode}
                 matchTargetPoints={room.matchSettings?.targetPoints ?? null}
+                turnLimitSec={room.timeSettings.turnTimeLimitSec}
+                turnEndsAt={room.turnEndsAt}
                 fourColor={fourColor}
                 micEnabled={Boolean(seatTop?.voiceJoined)}
                 layoutPosition="top"
                 canRemoveBot={isHost && room.phase === 'waiting'}
                 onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 2) % 4 })}
+                canEnableBotTakeover={isHost && room.phase === 'playing'}
+                onEnableBotTakeover={() => emitAck('room:bot-takeover', { seatIndex: (myIdx + 2) % 4 })}
               />
             )}
           </div>
@@ -991,11 +1020,15 @@ export function OnlineRoomTable({
                   isWaiting={room.phase === 'waiting'}
                   mode={room.mode}
                   matchTargetPoints={room.matchSettings?.targetPoints ?? null}
+                  turnLimitSec={room.timeSettings.turnTimeLimitSec}
+                  turnEndsAt={room.turnEndsAt}
                   fourColor={fourColor}
                   micEnabled={Boolean(seatLeft?.voiceJoined)}
                   layoutPosition="left"
                   canRemoveBot={isHost && room.phase === 'waiting'}
                   onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 3) % 4 })}
+                  canEnableBotTakeover={isHost && room.phase === 'playing'}
+                  onEnableBotTakeover={() => emitAck('room:bot-takeover', { seatIndex: (myIdx + 3) % 4 })}
                 />
               )}
             </div>
@@ -1027,7 +1060,9 @@ export function OnlineRoomTable({
                   nocCount={room.nocCount}
                   roundKey={room.roundKey}
                   fourColor={fourColor}
-                  seatNames={room.seats.map((s) => s?.name ?? null)}
+                  seatNames={room.seats.map((s) =>
+                    s ? (s.botControlled ? `${s.name} (Bot hộ)` : s.name) : null
+                  )}
                   selectedBoutId={activeTargetBout?.id ?? null}
                   boutPairMap={isBcDefender ? boutPairMap : undefined}
                   fxEvent={visibleFx}
@@ -1048,7 +1083,10 @@ export function OnlineRoomTable({
                   previousTrick={room.previousTrick}
                   lastPlayerName={
                     room.lastPlaySeatIndex !== null
-                      ? room.seats[room.lastPlaySeatIndex]?.name ?? null
+                      ? (() => {
+                          const lp = room.seats[room.lastPlaySeatIndex];
+                          return lp ? (lp.botControlled ? `${lp.name} (Bot hộ)` : lp.name) : null;
+                        })()
                       : null
                   }
                   nocCount={room.nocCount}
@@ -1077,11 +1115,15 @@ export function OnlineRoomTable({
                   isWaiting={room.phase === 'waiting'}
                   mode={room.mode}
                   matchTargetPoints={room.matchSettings?.targetPoints ?? null}
+                  turnLimitSec={room.timeSettings.turnTimeLimitSec}
+                  turnEndsAt={room.turnEndsAt}
                   fourColor={fourColor}
                   micEnabled={Boolean(seatRight?.voiceJoined)}
                   layoutPosition="right"
                   canRemoveBot={isHost && room.phase === 'waiting'}
                   onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 1) % 4 })}
+                  canEnableBotTakeover={isHost && room.phase === 'playing'}
+                  onEnableBotTakeover={() => emitAck('room:bot-takeover', { seatIndex: (myIdx + 1) % 4 })}
                 />
               )}
             </div>
@@ -1581,7 +1623,7 @@ export function OnlineRoomTable({
                     </button>
                   )}
 
-                  {phomAnalysis && phomAnalysis.melds.length > 0 && (
+                  {isMyTurn && phomAnalysis && phomAnalysis.melds.length > 0 && (
                     <button
                       type="button"
                       onClick={() => emitAck('phom:meld')}
@@ -1695,7 +1737,10 @@ export function OnlineRoomTable({
                       const targetPts = room.matchSettings?.targetPoints ?? null;
                       const totalPts = st.totalMatchPoints ?? 0;
                       const pct = targetPts ? Math.min(100, Math.round((totalPts / targetPts) * 100)) : 0;
-                      const matchingSeat = room.seats.find((s) => s?.name === st.name);
+                      const matchingSeat =
+                        st.seatIndex !== undefined
+                          ? room.seats[st.seatIndex]
+                          : room.seats.find((s) => s?.name === st.name);
                       const handStatus =
                         room.mode === 'phom'
                           ? `${st.points}đ rác`

@@ -37,6 +37,8 @@ interface SoloBaiChuInternal {
   lastFirstSeat: number | null;
   winner: { name: string; reason: string; isBottomWin: boolean } | null;
   botDelayUntil?: number;
+  teammateDecisionAsked?: boolean;
+  pendingFinishRevealAction?: 'resolve-defend' | 'resolve-take' | 'continue-attack' | null;
 }
 
 const SOLO_SEATS_BASE: Omit<SoloBaiChuSeat, 'cards'>[] = [
@@ -128,6 +130,8 @@ export function useSoloBaiChu(
           finishReveal: null,
         },
         botDelayUntil: 0,
+        teammateDecisionAsked: false,
+        pendingFinishRevealAction: null,
       };
     },
     []
@@ -201,6 +205,8 @@ export function useSoloBaiChu(
             finishReveal: null,
           },
           botDelayUntil: 0,
+          teammateDecisionAsked: false,
+          pendingFinishRevealAction: null,
         };
 
         if (lastFirst !== null) {
@@ -435,12 +441,14 @@ export function useSoloBaiChu(
       }
 
       // If 1 player finished first for the first time in 2v2 -> teammate decision
-      if (!bc.isOneVsOne && finishOrder.length === 1 && bc.finishOrder.length === 0) {
+      if (!bc.isOneVsOne && finishOrder.length === 1 && !cur.teammateDecisionAsked) {
         const firstMate = getTeammateSeat(finishOrder[0]);
         return {
           ...cur,
           seats,
           nocDeck: noc,
+          teammateDecisionAsked: true,
+          pendingFinishRevealAction: null,
           baiChu: {
             ...bc,
             phase: 'teammate-decision',
@@ -634,10 +642,13 @@ export function useSoloBaiChu(
         attackerSeatIndex: seatIndex,
         ...(isAllyFeed ? { isAllyFeed: true } : {}),
       }));
+      const didFinishNow =
+        cur.nocDeck.length === 0 && nextSeatCards.length === 0 && !cur.baiChu.finishOrder.includes(seatIndex);
+      const nextFinishOrder = didFinishNow ? [...cur.baiChu.finishOrder, seatIndex] : cur.baiChu.finishOrder;
       const nextAttackers = getBaiChuActiveAttackers({
         isOneVsOne: cur.baiChu.isOneVsOne,
         activeSeatIndices: cur.baiChu.activeSeatIndices,
-        finishOrder: cur.baiChu.finishOrder,
+        finishOrder: nextFinishOrder,
         attackerSeatIndex: cur.baiChu.attackerSeatIndex,
         defenderSeatIndex: cur.baiChu.defenderSeatIndex,
         direction: cur.baiChu.direction,
@@ -653,9 +664,19 @@ export function useSoloBaiChu(
         onFx('baichu', 'XẢ BÀI ĐỒNG ĐỘI!', `${seat.name} xả ${played.length} lá · Mở lại lượt đối thủ!`);
       }
 
+      const nextFinishReveal = didFinishNow
+        ? {
+            seatIndex,
+            rank: nextFinishOrder.indexOf(seatIndex) + 1,
+            cards: played,
+            endsAt: Date.now() + 5000,
+          }
+        : null;
+
       return {
         ...cur,
         seats,
+        pendingFinishRevealAction: didFinishNow ? 'continue-attack' : cur.pendingFinishRevealAction,
         baiChu: {
           ...cur.baiChu,
           bouts: [...cur.baiChu.bouts, ...newBouts],
@@ -664,13 +685,15 @@ export function useSoloBaiChu(
           allyFeedStage: null,
           activeAttackerSeatIndex: nextSpotlight,
           passedToTeammateFrom: null,
+          finishOrder: nextFinishOrder,
+          finishReveal: nextFinishReveal,
           lastActionType: 'attack',
           lastTakerSeatIndex: null,
           lastRefillSeats: [],
         },
       };
     });
-  }, []);
+  }, [onFx]);
 
   const passAttackToTeammate = useCallback((seatIndex: number) => {
     cardSfx.playCardTap(true);
@@ -800,6 +823,7 @@ export function useSoloBaiChu(
                 : cur.baiChu.finishOrder.length + 1;
               return {
                 ...nextState,
+                pendingFinishRevealAction: 'resolve-defend',
                 baiChu: {
                   ...nextState.baiChu,
                   activeAttackerSeatIndex: null,
@@ -1046,9 +1070,11 @@ export function useSoloBaiChu(
         if (!canPileOnBaiChuCards(cards, cur.baiChu.bouts, cur.baiChu.pileOnCards).valid) return cur;
 
         const idSet = new Set(uniqueIds);
-        const seats = cur.seats.map((s, i) =>
-          i === seatIndex ? { ...s, cards: s.cards.filter((c) => !idSet.has(c.id)) } : s
-        );
+        const nextSeatCards = seat.cards.filter((c) => !idSet.has(c.id));
+        const seats = cur.seats.map((s, i) => (i === seatIndex ? { ...s, cards: nextSeatCards } : s));
+        const didFinishNow =
+          cur.nocDeck.length === 0 && nextSeatCards.length === 0 && !cur.baiChu.finishOrder.includes(seatIndex);
+        const nextFinishOrder = didFinishNow ? [...cur.baiChu.finishOrder, seatIndex] : cur.baiChu.finishOrder;
         const nextPileOn = [
           ...cur.baiChu.pileOnCards,
           ...cards.map((card) => ({ card, fromSeatIndex: seatIndex })),
@@ -1056,17 +1082,33 @@ export function useSoloBaiChu(
         const next: SoloBaiChuInternal = {
           ...cur,
           seats,
-          baiChu: { ...cur.baiChu, pileOnCards: nextPileOn },
+          baiChu: { ...cur.baiChu, pileOnCards: nextPileOn, finishOrder: nextFinishOrder },
         };
         const ranks = getTableRankSet(next.baiChu.bouts, nextPileOn);
         const others = next.baiChu.activeSeatIndices.filter(
-          (i) => i !== next.baiChu.defenderSeatIndex && !next.baiChu.finishOrder.includes(i) && seats[i].cards.length > 0
+          (i) => i !== next.baiChu.defenderSeatIndex && !nextFinishOrder.includes(i) && seats[i].cards.length > 0
         );
         const done = new Set(next.baiChu.pileOnDone);
         for (const i of others) {
           if (!seats[i].cards.some((c) => ranks.has(c.rank))) done.add(i);
         }
         if (others.every((i) => done.has(i))) {
+          if (didFinishNow) {
+            return {
+              ...next,
+              pendingFinishRevealAction: 'resolve-take',
+              baiChu: {
+                ...next.baiChu,
+                pileOnDone: Array.from(done),
+                finishReveal: {
+                  seatIndex,
+                  rank: nextFinishOrder.indexOf(seatIndex) + 1,
+                  cards,
+                  endsAt: Date.now() + 5000,
+                },
+              },
+            };
+          }
           return resolveAfterDefenseOrTake(next, true);
         }
         next.baiChu.pileOnDone = Array.from(done);
@@ -1125,10 +1167,91 @@ export function useSoloBaiChu(
       timerRef.current = window.setTimeout(() => {
         setState((cur) => {
           if (!cur || !cur.baiChu.finishReveal) return cur;
-          return resolveAfterDefenseOrTake(
-            { ...cur, baiChu: { ...cur.baiChu, finishReveal: null } },
-            false
-          );
+          const action = cur.pendingFinishRevealAction ?? 'resolve-defend';
+          const cleared: SoloBaiChuInternal = {
+            ...cur,
+            pendingFinishRevealAction: null,
+            baiChu: { ...cur.baiChu, finishReveal: null },
+          };
+          if (action === 'resolve-take') {
+            return resolveAfterDefenseOrTake(cleared, true);
+          }
+          if (action === 'continue-attack') {
+            const cBc = cleared.baiChu;
+            if (cBc.finishOrder.length > 0) {
+              const first = cBc.finishOrder[0];
+              if (cBc.isOneVsOne) {
+                const bottomWon = first === 0;
+                onFx('win', bottomWon ? 'BẠN THẮNG 1vs1!' : 'BOT THẮNG!', `${cleared.seats[first].name} hết bài trước`);
+                return {
+                  ...cleared,
+                  lastFirstSeat: first,
+                  winner: {
+                    name: cleared.seats[first].name,
+                    reason: `${cleared.seats[first].name} chiến thắng tuyệt đối 1vs1!`,
+                    isBottomWin: bottomWon,
+                  },
+                  baiChu: {
+                    ...cBc,
+                    phase: 'ended',
+                    bouts: [],
+                    pileOnCards: [],
+                    resultType: bottomWon ? 'team0' : 'team1',
+                  },
+                };
+              }
+              const firstTeam = getTeamId(first);
+              const firstMate = getTeammateSeat(first);
+              const opps = [0, 1, 2, 3].filter((i) => getTeamId(i) !== firstTeam);
+              if (cBc.finishOrder.includes(firstMate)) {
+                onFx('win', firstTeam === 0 ? 'ĐỘI BẠN THẮNG!' : 'ĐỘI ĐỐI THỦ THẮNG!', 'Cả 2 người cùng về đích');
+                return {
+                  ...cleared,
+                  lastFirstSeat: first,
+                  winner: {
+                    name: firstTeam === 0 ? 'Đội Bạn (A–D)' : 'Đội Đối Thủ (B–C)',
+                    reason: `${cleared.seats[first].name} về nhất · Đội chiến thắng!`,
+                    isBottomWin: firstTeam === 0,
+                  },
+                  baiChu: {
+                    ...cBc,
+                    phase: 'ended',
+                    bouts: [],
+                    pileOnCards: [],
+                    resultType: firstTeam === 0 ? 'team0' : 'team1',
+                  },
+                };
+              }
+              if (opps.every((o) => cBc.finishOrder.includes(o))) {
+                onFx('win', 'HÒA VÁN!', 'Đồng đội về cuối · Kết quả hòa');
+                return {
+                  ...cleared,
+                  lastFirstSeat: first,
+                  winner: { name: 'Hai Đội Hòa Nhau', reason: 'Người về nhất có đồng đội về cuối', isBottomWin: false },
+                  baiChu: {
+                    ...cBc,
+                    phase: 'ended',
+                    bouts: [],
+                    pileOnCards: [],
+                    resultType: 'draw',
+                  },
+                };
+              }
+              if (cBc.finishOrder.length === 1 && !cleared.teammateDecisionAsked) {
+                return {
+                  ...cleared,
+                  teammateDecisionAsked: true,
+                  baiChu: {
+                    ...cBc,
+                    phase: 'teammate-decision',
+                    teammateDecisionSeatIndex: firstMate,
+                  },
+                };
+              }
+            }
+            return cleared;
+          }
+          return resolveAfterDefenseOrTake(cleared, false);
         });
       }, msLeft);
       return;

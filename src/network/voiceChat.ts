@@ -27,10 +27,10 @@ export function enhanceOpusSdp(sdp?: string): string | undefined {
   const desiredParams: Record<string, string> = {
     useinbandfec: '1',
     usedtx: '1',
-    maxaveragebitrate: '32000',
-    maxplaybackrate: '24000',
+    maxaveragebitrate: '40000',
+    maxplaybackrate: '48000',
     stereo: '0',
-    ptime: '40',
+    ptime: '20',
   };
 
   const lines = sdp.split('\r\n');
@@ -76,7 +76,7 @@ function applyAudioSenderQuality(sender: RTCRtpSender) {
     if (!params.encodings || params.encodings.length === 0) {
       params.encodings = [{}];
     }
-    params.encodings[0].maxBitrate = 32000;
+    params.encodings[0].maxBitrate = 40000;
     void sender.setParameters(params).catch(() => {});
   } catch {
     // Browser may not support setParameters on audio sender
@@ -86,6 +86,7 @@ function applyAudioSenderQuality(sender: RTCRtpSender) {
 export class VoiceMeshManager {
   private socket: Socket | null = null;
   private myPlayerId = '';
+  private authToken = '';
   private sessionActive = false;
   private signalingBound = false;
   private localStream: MediaStream | null = null;
@@ -160,6 +161,7 @@ export class VoiceMeshManager {
   private async fetchIceConfig() {
     try {
       const res = await fetch('/api/ice-servers', {
+        headers: this.authToken ? { Authorization: `Bearer ${this.authToken}` } : undefined,
         signal: AbortSignal.timeout(4500),
       });
       if (!res.ok) return;
@@ -206,9 +208,11 @@ export class VoiceMeshManager {
 
   public async joinVoice(
     socket: Socket,
-    myPlayerId = ''
+    myPlayerId = '',
+    authToken = ''
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (this.localStream) return { ok: true };
+    if (authToken) this.authToken = authToken;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return {

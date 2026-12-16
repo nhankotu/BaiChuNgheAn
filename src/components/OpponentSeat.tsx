@@ -15,6 +15,7 @@ export interface SeatDisplayData {
   declaredSam: boolean;
   isSpeaking: boolean;
   isBot?: boolean;
+  botControlled?: boolean;
   isHost?: boolean;
   isReady?: boolean;
   connected?: boolean;
@@ -29,11 +30,15 @@ interface OpponentSeatProps {
   isWaiting?: boolean;
   mode: GameMode;
   matchTargetPoints?: number | null;
+  turnLimitSec?: number | null;
+  turnEndsAt?: number | null;
   fourColor?: boolean;
   micEnabled: boolean;
   layoutPosition: 'top' | 'left' | 'right';
   canRemoveBot?: boolean;
   onRemoveBot?: () => void;
+  canEnableBotTakeover?: boolean;
+  onEnableBotTakeover?: () => void;
 }
 
 export function OpponentSeat({
@@ -42,11 +47,15 @@ export function OpponentSeat({
   isWaiting = false,
   mode,
   matchTargetPoints,
+  turnLimitSec,
+  turnEndsAt,
   fourColor = false,
   micEnabled,
   layoutPosition,
   canRemoveBot = false,
   onRemoveBot,
+  canEnableBotTakeover = false,
+  onEnableBotTakeover,
 }: OpponentSeatProps) {
   if (!seat) {
     return (
@@ -133,33 +142,65 @@ export function OpponentSeat({
               stroke="rgba(255,255,255,0.12)"
               strokeWidth="2.5"
             />
-            {isTurn && (
-              <motion.circle
-                cx="24"
-                cy="24"
-                r="21.5"
-                fill="none"
-                stroke="#f4d47c"
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeDasharray="135"
-                initial={{ strokeDashoffset: 0 }}
-                animate={{ strokeDashoffset: 135 }}
-                transition={{ duration: 15, ease: 'linear' }}
-              />
-            )}
+            {isTurn &&
+              (turnLimitSec && turnLimitSec > 0 ? (
+                <motion.circle
+                  key={turnEndsAt ?? 'turn'}
+                  cx="24"
+                  cy="24"
+                  r="21.5"
+                  fill="none"
+                  stroke="#f4d47c"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeDasharray="135"
+                  initial={{
+                    strokeDashoffset: turnEndsAt
+                      ? 135 * (1 - Math.min(1, Math.max(0, (turnEndsAt - Date.now()) / (turnLimitSec * 1000))))
+                      : 0,
+                  }}
+                  animate={{ strokeDashoffset: 135 }}
+                  transition={{
+                    duration: turnEndsAt ? Math.max(0.5, (turnEndsAt - Date.now()) / 1000) : turnLimitSec,
+                    ease: 'linear',
+                  }}
+                />
+              ) : (
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="21.5"
+                  fill="none"
+                  stroke="#f4d47c"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeDasharray="135"
+                  strokeDashoffset="0"
+                />
+              ))}
           </svg>
 
           <div
             className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs font-bold tracking-wide text-white shadow-lg transition-transform duration-200 sm:h-11 sm:w-11 sm:text-sm mland:h-7 mland:w-7 mland:text-[10px] ${
-              isTurn
-                ? 'scale-105 border-[#f4d47c] shadow-[0_0_16px_rgba(244,212,124,0.45)]'
-                : 'border-white/20'
-            } ${isDisconnected ? 'opacity-50' : ''}`}
+              seat.botControlled
+                ? 'border-cyan-300 ring-2 ring-cyan-400/80 shadow-[0_0_16px_rgba(34,211,238,0.45)]'
+                : isTurn
+                  ? 'scale-105 border-[#f4d47c] shadow-[0_0_16px_rgba(244,212,124,0.45)]'
+                  : 'border-white/20'
+            } ${isDisconnected && !seat.botControlled ? 'opacity-50' : ''}`}
             style={{ background: seat.accent }}
           >
             {seat.initials}
           </div>
+
+          {seat.botControlled && (
+            <span
+              title="Bot đang đánh thay"
+              className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-stone-950 bg-cyan-400 text-stone-950 shadow"
+            >
+              <Bot className="h-2.5 w-2.5" />
+            </span>
+          )}
 
           {/* Host Crown or Bot Icon */}
           {seat.isHost && (
@@ -237,11 +278,26 @@ export function OpponentSeat({
         )}
 
         {/* Status Badges */}
-        {isDisconnected && (
-          <span className="mt-1 flex items-center gap-0.5 rounded-full border border-rose-400/50 bg-rose-950/90 px-2 py-0.5 text-[9px] font-bold text-rose-200">
-            <WifiOff className="h-2.5 w-2.5" /> Mất mạng
+        {seat.botControlled ? (
+          <span className="mt-1 flex animate-pulse items-center gap-1 rounded-full border border-cyan-300/75 bg-cyan-950/95 px-2 py-0.5 text-[9px] font-extrabold text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.35)]">
+            <Bot className="h-2.5 w-2.5 text-cyan-300" /> Bot đánh thay
           </span>
-        )}
+        ) : isDisconnected ? (
+          <div className="mt-1 flex flex-col items-center gap-1">
+            <span className="flex items-center gap-0.5 rounded-full border border-rose-400/50 bg-rose-950/90 px-2 py-0.5 text-[9px] font-bold text-rose-200">
+              <WifiOff className="h-2.5 w-2.5" /> Mất mạng
+            </span>
+            {canEnableBotTakeover && onEnableBotTakeover && (
+              <button
+                type="button"
+                onClick={onEnableBotTakeover}
+                className="interactive-btn flex items-center gap-0.5 rounded-full border border-cyan-300/65 bg-cyan-500/20 px-2 py-0.5 text-[9px] font-extrabold text-cyan-200 shadow"
+              >
+                <Bot className="h-2.5 w-2.5" /> Cho Bot đánh
+              </button>
+            )}
+          </div>
+        ) : null}
         {isWaiting && !isDisconnected && !seat.isHost && (
           <span
             className={`mt-1 flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[9px] font-bold ${

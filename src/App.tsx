@@ -228,6 +228,7 @@ export function App() {
       {view === 'online-room' && user && roomState && socketRef.current && (
         <OnlineRoomTable
           socket={socketRef.current}
+          socketConnected={socketConnected}
           user={user}
           room={roomState}
           theme={theme}

@@ -26,6 +26,7 @@ import {
 } from '../src/engine/rules';
 import { authStore } from './authStore';
 import {
+  beginBaiChuDrawOrder,
   buildBaiChuClientView,
   handleBaiChuAllyAsk,
   handleBaiChuAllyRespond,
@@ -42,6 +43,8 @@ import {
   handleBaiChuReadyDraw,
   handleBaiChuTake,
   handleBaiChuTeammateChoice,
+  scheduleBaiChuBotIfNeeded,
+  scheduleBaiChuTurnTimeout,
   startBaiChuRound,
   type BaiChuRoomContext,
   type ServerBaiChuState,
@@ -54,6 +57,8 @@ interface ServerSeat {
   initials: string;
   accent: string;
   isBot: boolean;
+  botControlled: boolean;
+  leftMidGame: boolean;
   isReady: boolean;
   connected: boolean;
   socketId: string | null;
@@ -113,9 +118,11 @@ interface ServerRoom {
   winner: WinnerSummary | null;
   chat: ChatMessage[];
   botTimer: NodeJS.Timeout | null;
+  phaseTimer: NodeJS.Timeout | null;
   fxTimer: NodeJS.Timeout | null;
   takingTimer: NodeJS.Timeout | null;
   turnTimer: NodeJS.Timeout | null;
+  disconnectBotTimers: Map<string, NodeJS.Timeout>;
 }
 
 function sanitizeTimeSettings(raw?: Partial<RoomTimeSettings> | null): RoomTimeSettings {
@@ -209,6 +216,10 @@ export class RoomManager {
       clearTimeout(room.botTimer);
       room.botTimer = null;
     }
+    if (room.phaseTimer) {
+      clearTimeout(room.phaseTimer);
+      room.phaseTimer = null;
+    }
     if (room.fxTimer) {
       clearTimeout(room.fxTimer);
       room.fxTimer = null;
@@ -221,7 +232,101 @@ export class RoomManager {
       clearTimeout(room.turnTimer);
       room.turnTimer = null;
     }
+    for (const timer of room.disconnectBotTimers.values()) {
+      clearTimeout(timer);
+    }
+    room.disconnectBotTimers.clear();
     room.turnEndsAt = null;
+  }
+
+  private isAutoBotSeat(seat: ServerSeat | null | undefined): boolean {
+    return Boolean(seat && (seat.isBot || seat.botControlled));
+  }
+
+  private cleanupLeftMidGameSeats(room: ServerRoom) {
+    for (let i = 0; i < room.seats.length; i++) {
+      if (room.seats[i]?.leftMidGame) {
+        room.seats[i] = null;
+      }
+    }
+  }
+
+  private clearDisconnectBotTimer(room: ServerRoom, playerId: string) {
+    const timer = room.disconnectBotTimers.get(playerId);
+    if (timer) {
+      clearTimeout(timer);
+      room.disconnectBotTimers.delete(playerId);
+    }
+  }
+
+  private scheduleDisconnectBotTakeover(room: ServerRoom, seat: ServerSeat) {
+    if (room.phase !== 'playing' || seat.isBot || seat.connected || seat.botControlled) return;
+    this.clearDisconnectBotTimer(room, seat.playerId);
+    const timer = setTimeout(() => {
+      room.disconnectBotTimers.delete(seat.playerId);
+      this.activateBotTakeover(room, seat, 'auto');
+    }, 8000);
+    room.disconnectBotTimers.set(seat.playerId, timer);
+  }
+
+  private activateBotTakeover(
+    room: ServerRoom,
+    seat: ServerSeat,
+    reason: 'auto' | 'host' | 'leave'
+  ) {
+    if (room.phase !== 'playing' || seat.isBot || seat.botControlled) return;
+    if (reason !== 'leave' && seat.connected) return;
+    this.clearDisconnectBotTimer(room, seat.playerId);
+    seat.botControlled = true;
+    if (reason !== 'leave') {
+      this.addSystemChat(room, `🤖 ${seat.name} mất mạng — Bot đang đánh thay cho tới khi quay lại!`);
+    }
+
+    if (room.mode === 'sam' && room.samDecisionPending) {
+      room.samDeclinedIds.add(seat.playerId);
+      const activeHumans = this.getOccupiedSeats(room).filter((s) => !this.isAutoBotSeat(s));
+      if (activeHumans.every((h) => room.samDeclinedIds.has(h.playerId))) {
+        room.samDecisionPending = false;
+      }
+    }
+
+    if (room.mode === 'baichu' && room.baiChu?.phase === 'inspect-hand') {
+      const bc = room.baiChu;
+      const remainingHumans = bc.activeSeatIndices.filter((idx) => {
+        const s = room.seats[idx];
+        return s && !s.isBot && !s.botControlled;
+      });
+      if (remainingHumans.every((idx) => bc.inspectReadySeats.has(idx))) {
+        beginBaiChuDrawOrder(this.asBaiChuContext(room));
+        return;
+      }
+    }
+
+    this.onRoomBroadcast(room);
+    if (room.mode === 'baichu') {
+      const ctx = this.asBaiChuContext(room);
+      scheduleBaiChuTurnTimeout(ctx);
+      scheduleBaiChuBotIfNeeded(ctx);
+    } else {
+      this.scheduleTurnTimeoutIfNeeded(room);
+      this.scheduleBotIfNeeded(room);
+    }
+  }
+
+  public enableBotTakeoverForSeat(
+    hostUserId: string,
+    seatIndex: number
+  ): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(hostUserId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng.' };
+    if (room.hostId !== hostUserId) return { ok: false, error: 'Chỉ chủ bàn mới kích hoạt Bot đánh thay.' };
+    if (room.phase !== 'playing') return { ok: false, error: 'Chỉ dùng được khi ván đấu đang diễn ra.' };
+    const seat = room.seats[seatIndex];
+    if (!seat || seat.isBot) return { ok: false, error: 'Ghế không hợp lệ.' };
+    if (seat.connected) return { ok: false, error: 'Người chơi này vẫn đang kết nối.' };
+    if (seat.botControlled) return { ok: false, error: 'Bot đã đang đánh thay ghế này rồi.' };
+    this.activateBotTakeover(room, seat, 'host');
+    return { ok: true };
   }
 
   private setFx(room: ServerRoom, type: FxBurst['type'], title: string, subtitle?: string) {
@@ -290,7 +395,7 @@ export class RoomManager {
         name: r.name,
         mode: r.mode,
         hostName: host?.name ?? 'Chủ bàn',
-        playerCount: this.getOccupiedSeats(r).length,
+        playerCount: this.getOccupiedSeats(r).filter((s) => r.phase === 'playing' || !s.leftMidGame).length,
         maxPlayers: 4,
         spectatorCount: r.spectators.length,
         phase: r.phase,
@@ -319,6 +424,7 @@ export class RoomManager {
         initials: seat.initials,
         accent: seat.accent,
         isBot: seat.isBot,
+        botControlled: seat.botControlled,
         isHost: seat.playerId === room.hostId,
         isReady: seat.isReady,
         connected: seat.connected,
@@ -408,6 +514,8 @@ export class RoomManager {
       initials: user.initials,
       accent: user.accent,
       isBot: false,
+      botControlled: false,
+      leftMidGame: false,
       isReady: true,
       connected: true,
       socketId,
@@ -455,9 +563,11 @@ export class RoomManager {
       winner: null,
       chat: [],
       botTimer: null,
+      phaseTimer: null,
       fxTimer: null,
       takingTimer: null,
       turnTimer: null,
+      disconnectBotTimers: new Map(),
     };
 
     this.addSystemChat(room, `${user.displayName} đã tạo phòng ${code}.`);
@@ -480,15 +590,38 @@ export class RoomManager {
       return { ok: false, error: `Không tìm thấy phòng ${code}.` };
     }
 
-    // Reconnect if already seated in this room
-    const existingSeat = room.seats.find((s) => s?.playerId === user.id);
+    // Reconnect if already seated in this room (ignoring seats abandoned mid-game)
+    const existingSeat = room.seats.find((s) => s?.playerId === user.id && !s.leftMidGame);
     if (existingSeat) {
+      this.clearDisconnectBotTimer(room, existingSeat.playerId);
+      const wasBotControlled = existingSeat.botControlled;
       existingSeat.connected = true;
       existingSeat.socketId = socketId;
+      existingSeat.botControlled = false;
       existingSeat.name = user.displayName;
       existingSeat.initials = user.initials;
       existingSeat.accent = user.accent;
       this.userToRoom.set(user.id, room.code);
+      if (wasBotControlled) {
+        this.addSystemChat(
+          room,
+          `✅ ${existingSeat.name} đã kết nối lại — trả lại quyền đánh cho người chơi!`
+        );
+        if (room.phase === 'playing') {
+          if (room.botTimer) {
+            clearTimeout(room.botTimer);
+            room.botTimer = null;
+          }
+          if (room.mode === 'baichu') {
+            const ctx = this.asBaiChuContext(room);
+            scheduleBaiChuTurnTimeout(ctx);
+            scheduleBaiChuBotIfNeeded(ctx);
+          } else {
+            this.scheduleTurnTimeoutIfNeeded(room);
+            this.scheduleBotIfNeeded(room);
+          }
+        }
+      }
       this.onRoomBroadcast(room);
       return { ok: true, room, reconnected: true, asSpectator: false, autoSpectated: false };
     }
@@ -514,6 +647,10 @@ export class RoomManager {
 
     if (room.password && room.password !== (opts.password ?? '').trim()) {
       return { ok: false, error: 'Sai mật khẩu phòng.' };
+    }
+
+    if (room.phase !== 'playing') {
+      this.cleanupLeftMidGameSeats(room);
     }
 
     const emptyIdx = room.seats.findIndex((s) => s === null);
@@ -551,6 +688,8 @@ export class RoomManager {
       initials: user.initials,
       accent: user.accent,
       isBot: false,
+      botControlled: false,
+      leftMidGame: false,
       isReady: false,
       connected: true,
       socketId,
@@ -580,6 +719,7 @@ export class RoomManager {
     if (room.phase === 'playing') {
       return { ok: false, error: 'Bàn đang trong ván đấu — vui lòng chờ hết ván để ngồi vào ghế.' };
     }
+    this.cleanupLeftMidGameSeats(room);
     const specIdx = room.spectators.findIndex((s) => s.playerId === userId);
     if (specIdx === -1) return { ok: false, error: 'Bạn đã ngồi trên bàn chơi.' };
     const emptyIdx = room.seats.findIndex((s) => s === null);
@@ -594,6 +734,8 @@ export class RoomManager {
       initials: spec.initials,
       accent: spec.accent,
       isBot: false,
+      botControlled: false,
+      leftMidGame: false,
       isReady: false,
       connected: spec.connected,
       socketId: spec.socketId,
@@ -664,6 +806,9 @@ export class RoomManager {
         seat.socketId = null;
         seat.voiceJoined = false;
         seat.isSpeaking = false;
+        if (room.phase === 'playing' && !seat.isBot && !seat.botControlled) {
+          this.scheduleDisconnectBotTakeover(room, seat);
+        }
         this.onRoomBroadcast(room);
         continue;
       }
@@ -702,19 +847,66 @@ export class RoomManager {
 
     const seat = room.seats[seatIdx]!;
     this.userToRoom.delete(userId);
+    this.clearDisconnectBotTimer(room, seat.playerId);
 
     if (room.phase === 'playing' && !forceRemove) {
       seat.connected = false;
       seat.socketId = null;
       seat.voiceJoined = false;
+      seat.isSpeaking = false;
+      if (!seat.isBot && !seat.botControlled) {
+        this.scheduleDisconnectBotTakeover(room, seat);
+      }
       this.onRoomBroadcast(room);
+      return room;
+    }
+
+    if (room.phase === 'playing' && forceRemove) {
+      const remainingActiveHumans = room.seats.filter(
+        (s): s is ServerSeat => s !== null && !s.isBot && !s.leftMidGame && s.playerId !== userId
+      );
+      if (remainingActiveHumans.length === 0) {
+        this.clearTimers(room);
+        const displacedSocketIds: string[] = [];
+        for (const sp of room.spectators) {
+          this.userToRoom.delete(sp.playerId);
+          if (sp.socketId) displacedSocketIds.push(sp.socketId);
+        }
+        this.rooms.delete(room.code);
+        if (displacedSocketIds.length > 0) {
+          this.onForceLeaveSockets(displacedSocketIds);
+        }
+        this.onLobbyBroadcast();
+        return null;
+      }
+
+      seat.leftMidGame = true;
+      seat.connected = false;
+      seat.socketId = null;
+      seat.voiceJoined = false;
+      seat.isSpeaking = false;
+      seat.isReady = true;
+      if (room.hostId === userId) {
+        room.hostId = remainingActiveHumans[0].playerId;
+        remainingActiveHumans[0].isReady = true;
+        this.addSystemChat(room, `${remainingActiveHumans[0].name} trở thành chủ bàn mới.`);
+      }
+      this.addSystemChat(room, `🤖 ${seat.name} đã rời phòng giữa ván — Bot sẽ đánh thay nốt ván này!`);
+      if (!seat.isBot && !seat.botControlled) {
+        this.activateBotTakeover(room, seat, 'leave');
+      } else {
+        this.onRoomBroadcast(room);
+      }
+      this.onLobbyBroadcast();
       return room;
     }
 
     room.seats[seatIdx] = null;
     this.addSystemChat(room, `${seat.name} đã rời phòng.`);
 
-    const remainingHumans = room.seats.filter((s): s is ServerSeat => s !== null && !s.isBot);
+    const remainingHumans = room.seats.filter(
+      (s): s is ServerSeat => s !== null && !s.isBot && !s.leftMidGame
+    );
     if (remainingHumans.length === 0) {
       this.clearTimers(room);
       const displacedSocketIds: string[] = [];
@@ -736,14 +928,6 @@ export class RoomManager {
       this.addSystemChat(room, `${remainingHumans[0].name} trở thành chủ bàn mới.`);
     }
 
-    if (room.phase === 'playing' && this.getOccupiedSeats(room).length < 2) {
-      this.clearTimers(room);
-      room.phase = 'waiting';
-      room.turnSeatIndex = null;
-      room.winner = null;
-      this.addSystemChat(room, 'Không đủ người chơi, ván đấu đã quay về phòng chờ.');
-    }
-
     this.onRoomBroadcast(room);
     this.onLobbyBroadcast();
     return room;
@@ -755,6 +939,7 @@ export class RoomManager {
     if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới đổi được trò chơi.' };
     if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu.' };
 
+    this.cleanupLeftMidGameSeats(room);
     room.mode = mode;
     room.phase = 'waiting';
     room.winner = null;
@@ -821,6 +1006,7 @@ export class RoomManager {
     if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới đặt lại điểm trận.' };
     if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu.' };
 
+    this.cleanupLeftMidGameSeats(room);
     for (const s of room.seats) {
       if (s) s.matchPoints = 0;
     }
@@ -854,6 +1040,7 @@ export class RoomManager {
     if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới thêm Bot.' };
     if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu.' };
 
+    this.cleanupLeftMidGameSeats(room);
     const emptyIdx = room.seats.findIndex((s) => s === null);
     if (emptyIdx === -1) return { ok: false, error: 'Bàn đã đủ 4 người.' };
 
@@ -867,6 +1054,8 @@ export class RoomManager {
       initials: profile.initials,
       accent: profile.accent,
       isBot: true,
+      botControlled: false,
+      leftMidGame: false,
       isReady: true,
       connected: true,
       socketId: null,
@@ -910,6 +1099,7 @@ export class RoomManager {
     if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới bắt đầu ván.' };
     if (room.phase === 'playing') return { ok: false, error: 'Ván đang diễn ra.' };
 
+    this.cleanupLeftMidGameSeats(room);
     const occupied = this.getOccupiedSeats(room);
     if (room.mode === 'baichu') {
       if (occupied.length === 3) {
@@ -952,6 +1142,7 @@ export class RoomManager {
       room.lastPlaySeatIndex = null;
       room.samDecisionPending = false;
       for (const s of occupied) {
+        s.botControlled = !s.isBot && !s.connected;
         s.passed = false;
         s.declaredSam = false;
         s.melds = [];
@@ -978,6 +1169,7 @@ export class RoomManager {
       const take = room.mode === 'phom' && seat.seatIndex === starterSeat ? 10 : baseCount;
       const dealt = deck.slice(cursor, cursor + take);
       cursor += take;
+      seat.botControlled = !seat.isBot && !seat.connected;
       seat.cards = sortCardsForMode(dealt, room.mode);
       seat.passed = false;
       seat.declaredSam = false;
@@ -1002,9 +1194,10 @@ export class RoomManager {
     room.fxEvent = null;
     room.nocDeck = room.mode === 'phom' ? deck.slice(cursor) : [];
     room.phomPhase = room.mode === 'phom' ? 'discard' : 'draw';
-    room.samDeclinedIds = new Set(occupied.filter((s) => s.isBot).map((s) => s.playerId));
+    const activeHumans = occupied.filter((s) => !this.isAutoBotSeat(s));
+    room.samDeclinedIds = new Set(occupied.filter((s) => this.isAutoBotSeat(s)).map((s) => s.playerId));
     room.samDecisionPending =
-      room.mode === 'sam' && occupied.some((s) => !s.isBot);
+      room.mode === 'sam' && activeHumans.length > 0;
 
     const modeName = room.mode === 'tlmn' ? 'Tiến Lên MN' : room.mode === 'sam' ? 'Sâm Lốc' : 'Phỏm';
     this.addSystemChat(room, `Bắt đầu ván ${modeName} mới (${occupied.length} người).`);
@@ -1061,7 +1254,7 @@ export class RoomManager {
     }
 
     room.samDeclinedIds.add(userId);
-    const humans = this.getOccupiedSeats(room).filter((s) => !s.isBot);
+    const humans = this.getOccupiedSeats(room).filter((s) => !this.isAutoBotSeat(s));
     if (humans.every((h) => room.samDeclinedIds.has(h.playerId))) {
       room.samDecisionPending = false;
     }
@@ -1202,7 +1395,7 @@ export class RoomManager {
       .sort((a, b) => a.cards.length - b.cards.length);
     const ordered = [winnerSeat, ...others];
 
-    const standings: { name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
+    const standings: { seatIndex?: number; name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
     ordered.forEach((s, rankIdx) => {
       const isWinner = rankIdx === 0;
       let pts = 0;
@@ -1221,6 +1414,7 @@ export class RoomManager {
         s.score += pts;
       }
       standings.push({
+        seatIndex: s.seatIndex,
         name: s.name,
         points: s.cards.length,
         delta: pts,
@@ -1285,6 +1479,7 @@ export class RoomManager {
     }
 
     for (const s of occupied) {
+      s.botControlled = false;
       s.isReady = s.playerId === room.hostId || s.isBot;
     }
 
@@ -1398,6 +1593,9 @@ export class RoomManager {
     }
     const seat = room.seats.find((s) => s?.playerId === userId);
     if (!seat) return { ok: false, error: 'Không tìm thấy ghế.' };
+    if (room.turnSeatIndex !== seat.seatIndex) {
+      return { ok: false, error: 'Chỉ được hạ Phỏm khi đang tới lượt của bạn.' };
+    }
 
     const { melds, meldCardIds } = detectPhomSets(seat.cards);
     if (melds.length === 0) {
@@ -1444,7 +1642,7 @@ export class RoomManager {
       champ = scored[0].seat;
     }
 
-    const standings: { name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
+    const standings: { seatIndex?: number; name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
     scored.forEach((item, rankIdx) => {
       const isWinner = rankIdx === 0;
       let pts = 0;
@@ -1463,6 +1661,7 @@ export class RoomManager {
         item.seat.score += pts;
       }
       standings.push({
+        seatIndex: item.seat.seatIndex,
         name: item.seat.name,
         points: item.rawPts,
         delta: pts,
@@ -1532,6 +1731,7 @@ export class RoomManager {
     }
 
     for (const s of occupied) {
+      s.botControlled = false;
       s.isReady = s.playerId === room.hostId || s.isBot;
     }
 
@@ -1540,10 +1740,20 @@ export class RoomManager {
   }
 
   /* ========================================================================
-   * BOT TURN SCHEDULER (Only for Bot seats added by host)
+   * BOT TURN SCHEDULER (Bot seats & disconnected bot-controlled seats)
    * ====================================================================== */
 
   private scheduleTurnTimeoutIfNeeded(room: ServerRoom) {
+    if (
+      room.phase === 'playing' &&
+      room.mode === 'sam' &&
+      room.samDecisionPending &&
+      room.turnTimer &&
+      room.turnEndsAt &&
+      room.turnEndsAt > Date.now()
+    ) {
+      return;
+    }
     if (room.turnTimer) {
       clearTimeout(room.turnTimer);
       room.turnTimer = null;
@@ -1569,7 +1779,7 @@ export class RoomManager {
 
     if (room.turnSeatIndex === null) return;
     const seat = room.seats[room.turnSeatIndex];
-    if (!seat || seat.isBot) return;
+    if (!seat || this.isAutoBotSeat(seat)) return;
 
     const targetSeatIdx = seat.seatIndex;
     room.turnEndsAt = Date.now() + limitSec * 1000;
@@ -1616,7 +1826,7 @@ export class RoomManager {
     if (room.mode === 'sam' && room.samDecisionPending) return;
 
     const seat = room.seats[room.turnSeatIndex];
-    if (!seat || !seat.isBot) return;
+    if (!seat || !this.isAutoBotSeat(seat)) return;
 
     if (room.botTimer) clearTimeout(room.botTimer);
     room.botTimer = setTimeout(() => {
@@ -1735,6 +1945,12 @@ export class RoomManager {
       },
       set botTimer(v) {
         room.botTimer = v;
+      },
+      get phaseTimer() {
+        return room.phaseTimer;
+      },
+      set phaseTimer(v) {
+        room.phaseTimer = v;
       },
       get takingTimer() {
         return room.takingTimer;

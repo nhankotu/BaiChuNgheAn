@@ -213,7 +213,13 @@ async function resolveIceServers(): Promise<IceConfigResponse> {
   };
 }
 
-app.get('/api/ice-servers', async (_req, res) => {
+app.get('/api/ice-servers', async (req, res) => {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (!authStore.verifyToken(token)) {
+    res.status(401).json({ error: 'Phiên đăng nhập hết hạn.' });
+    return;
+  }
   const cfg = await resolveIceServers();
   res.json(cfg);
 });
@@ -284,6 +290,10 @@ io.on('connection', (socket) => {
     room.seats.some((s) => s !== null && !s.isBot && s.playerId === userId);
   const isSeatedVoiceActive = (room: RoomRef, userId: string) =>
     room.seats.some((s) => s !== null && !s.isBot && s.playerId === userId && s.voiceJoined);
+  const isSocketSeatedVoiceActive = (room: RoomRef, userId: string, sid: string) =>
+    room.seats.some(
+      (s) => s !== null && !s.isBot && s.playerId === userId && s.socketId === sid && s.voiceJoined
+    );
   const getSeatedVoicePeers = (room: RoomRef, excludeUserId: string) =>
     room.seats.filter(
       (s): s is NonNullable<typeof s> =>
@@ -436,6 +446,13 @@ io.on('connection', (socket) => {
     'room:remove-bot',
     (payload: { seatIndex: number }, ack?: (res: { ok: boolean; error?: string }) => void) => {
       ack?.(roomManager.removeBot(user.id, payload.seatIndex));
+    }
+  );
+
+  socket.on(
+    'room:bot-takeover',
+    (payload: { seatIndex: number }, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      ack?.(roomManager.enableBotTakeoverForSeat(user.id, Number(payload?.seatIndex)));
     }
   );
 
@@ -623,6 +640,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('rtc:leave-voice', () => {
+    const curRoom = roomManager.getRoomOfUser(user.id);
+    if (!curRoom || !isSocketSeatedVoiceActive(curRoom, user.id, socket.id)) return;
     const room = roomManager.setVoiceState(user.id, { voiceJoined: false, isSpeaking: false });
     if (!room) return;
     notifySeatedVoicePeerLeft(room, user.id);
@@ -665,7 +684,7 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     const curRoom = roomManager.getRoomOfUser(user.id);
-    if (curRoom && isSeatedVoiceActive(curRoom, user.id)) {
+    if (curRoom && isSocketSeatedVoiceActive(curRoom, user.id, socket.id)) {
       notifySeatedVoicePeerLeft(curRoom, user.id);
     }
     socketToUser.delete(socket.id);

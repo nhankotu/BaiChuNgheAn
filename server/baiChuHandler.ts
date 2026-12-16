@@ -36,10 +36,15 @@ export interface BaiChuSeatLike {
   playerId: string;
   name: string;
   isBot: boolean;
+  botControlled?: boolean;
   isReady: boolean;
   score: number;
   matchPoints: number;
   cards: Card[];
+}
+
+export function isBaiChuBotControlled(seat: BaiChuSeatLike | null | undefined): boolean {
+  return Boolean(seat && (seat.isBot || seat.botControlled));
 }
 
 export interface ServerBaiChuState {
@@ -100,6 +105,7 @@ export interface BaiChuRoomContext {
   lastBaiChuFirstSeatIndex: number | null;
   baiChu: ServerBaiChuState | null;
   botTimer: NodeJS.Timeout | null;
+  phaseTimer: NodeJS.Timeout | null;
   takingTimer: NodeJS.Timeout | null;
   turnTimer: NodeJS.Timeout | null;
   clearTimers: () => void;
@@ -316,7 +322,7 @@ export function finishBaiChuGame(
     ];
   }
 
-  const standings: { name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
+  const standings: { seatIndex?: number; name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
 
   for (const i of bc.activeSeatIndices) {
     const s = room.seats[i];
@@ -337,7 +343,7 @@ export function finishBaiChuGame(
       if (!s.isBot) s.score = authStore.updateUserScore(s.playerId, delta, true);
       else s.score += delta;
     }
-    standings.push({ name: s.name, points: s.cards.length, delta, totalMatchPoints: s.matchPoints });
+    standings.push({ seatIndex: s.seatIndex, name: s.name, points: s.cards.length, delta, totalMatchPoints: s.matchPoints });
   }
 
   const firstSeatObj = room.seats[firstSeat];
@@ -412,7 +418,10 @@ export function finishBaiChuGame(
   }
 
   for (const s of room.seats) {
-    if (s) s.isReady = s.playerId === room.hostId || s.isBot;
+    if (s) {
+      s.botControlled = false;
+      s.isReady = s.playerId === room.hostId || s.isBot;
+    }
   }
 
   room.broadcastRoom();
@@ -500,7 +509,7 @@ export function startBaiChuRound(room: BaiChuRoomContext) {
     );
     room.broadcastRoom();
     room.broadcastLobby();
-    room.botTimer = setTimeout(() => {
+    room.phaseTimer = setTimeout(() => {
       if (room.phase === 'playing' && room.baiChu?.phase === 'inspect-hand') {
         beginBaiChuDrawOrder(room);
       }
@@ -552,12 +561,12 @@ export function startBaiChuRound(room: BaiChuRoomContext) {
   revealTrumpFromExistingNoc(room, room.lastBaiChuFirstSeatIndex!, !isOneVsOne);
 }
 
-function beginBaiChuDrawOrder(room: BaiChuRoomContext) {
+export function beginBaiChuDrawOrder(room: BaiChuRoomContext) {
   const bc = room.baiChu;
   if (!bc || bc.phase !== 'inspect-hand') return;
-  if (room.botTimer) {
-    clearTimeout(room.botTimer);
-    room.botTimer = null;
+  if (room.phaseTimer) {
+    clearTimeout(room.phaseTimer);
+    room.phaseTimer = null;
   }
   bc.phase = 'draw-order';
   bc.inspectEndsAt = null;
@@ -588,13 +597,14 @@ export function handleBaiChuReadyDraw(
   bc.inspectReadySeats.add(seat.seatIndex);
   const humanSeats = bc.activeSeatIndices.filter((idx) => {
     const s = room.seats[idx];
-    return s && !s.isBot;
+    return s && !isBaiChuBotControlled(s);
   });
   if (humanSeats.every((idx) => bc.inspectReadySeats.has(idx))) {
     beginBaiChuDrawOrder(room);
     return { ok: true };
   }
   room.broadcastRoom();
+  scheduleBaiChuBotIfNeeded(room);
   return { ok: true };
 }
 
@@ -716,7 +726,7 @@ export function handleBaiChuPickDraw(
   room.clearTimers();
   room.broadcastRoom();
 
-  room.botTimer = setTimeout(() => {
+  room.phaseTimer = setTimeout(() => {
     if (room.phase !== 'playing' || !room.baiChu) return;
     revealTrumpFromExistingNoc(room, best.seatIndex, false);
   }, 5000);
@@ -840,7 +850,7 @@ export function scheduleBaiChuTurnTimeout(room: BaiChuRoomContext) {
   const activeSeatIdx = getActiveBaiChuTurnSeat(room);
   if (activeSeatIdx === null) return;
   const seat = room.seats[activeSeatIdx];
-  if (!seat || seat.isBot) return;
+  if (!seat || isBaiChuBotControlled(seat)) return;
 
   room.turnEndsAt = Date.now() + limitSec * 1000;
   room.turnTimer = setTimeout(() => {
@@ -898,9 +908,9 @@ export function scheduleBaiChuTurnTimeout(room: BaiChuRoomContext) {
 export function flushBaiChuFinishReveal(room: BaiChuRoomContext) {
   const bc = room.baiChu;
   if (room.phase !== 'playing' || !bc || !bc.finishReveal) return;
-  if (room.botTimer) {
-    clearTimeout(room.botTimer);
-    room.botTimer = null;
+  if (room.phaseTimer) {
+    clearTimeout(room.phaseTimer);
+    room.phaseTimer = null;
   }
   const resume = bc.pendingFinishRevealResume;
   bc.finishReveal = null;
@@ -923,6 +933,10 @@ function startBaiChuFinishReveal(
   if (room.botTimer) {
     clearTimeout(room.botTimer);
     room.botTimer = null;
+  }
+  if (room.phaseTimer) {
+    clearTimeout(room.phaseTimer);
+    room.phaseTimer = null;
   }
   if (room.takingTimer) {
     clearTimeout(room.takingTimer);
@@ -949,7 +963,7 @@ function startBaiChuFinishReveal(
 
   room.addSystemChat(`${seatName} đánh lá cuối (${rankLabel}) — giữ bài 5 giây để cả bàn xem!`);
   room.broadcastRoom();
-  room.botTimer = setTimeout(() => {
+  room.phaseTimer = setTimeout(() => {
     flushBaiChuFinishReveal(room);
   }, 5000);
 }
@@ -1807,6 +1821,7 @@ export function handleBaiChuDonePile(
   }
 
   room.broadcastRoom();
+  scheduleBaiChuBotIfNeeded(room);
   return { ok: true };
 }
 
@@ -1850,7 +1865,15 @@ export function handleBaiChuTeammateChoice(
 
 export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
   const bc = room.baiChu;
-  if (room.phase !== 'playing' || !bc || bc.finishReveal) return;
+  if (
+    room.phase !== 'playing' ||
+    !bc ||
+    bc.finishReveal ||
+    bc.phase === 'inspect-hand' ||
+    (bc.phase === 'draw-order' && bc.drawTurnSeatIndex === null)
+  ) {
+    return;
+  }
   if (room.botTimer) {
     clearTimeout(room.botTimer);
     room.botTimer = null;
@@ -1859,10 +1882,11 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
   // 1. Draw ceremony bot (slow & suspenseful so each card flip is felt)
   if (bc.phase === 'draw-order' && bc.drawTurnSeatIndex !== null) {
     const seat = room.seats[bc.drawTurnSeatIndex];
-    if (!seat || !seat.isBot) return;
+    if (!isBaiChuBotControlled(seat)) return;
+    const activeSeat = seat!;
     room.botTimer = setTimeout(() => {
       const pick = crypto.randomInt(1, bc.drawPool.length + 1);
-      handleBaiChuPickDraw(room, seat.playerId, pick);
+      handleBaiChuPickDraw(room, activeSeat.playerId, pick);
     }, 1450);
     return;
   }
@@ -1870,10 +1894,11 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
   // 2. Choose direction bot
   if (bc.phase === 'choose-direction' && bc.leaderSeatIndex !== null) {
     const seat = room.seats[bc.leaderSeatIndex];
-    if (!seat || !seat.isBot) return;
+    if (!isBaiChuBotControlled(seat)) return;
+    const activeSeat = seat!;
     room.botTimer = setTimeout(() => {
       const dir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
-      handleBaiChuChooseDirection(room, seat.playerId, dir);
+      handleBaiChuChooseDirection(room, activeSeat.playerId, dir);
     }, 1350);
     return;
   }
@@ -1881,9 +1906,10 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
   // 3. Teammate 1v2 decision bot
   if (bc.phase === 'teammate-decision' && bc.teammateDecisionSeatIndex !== null) {
     const seat = room.seats[bc.teammateDecisionSeatIndex];
-    if (!seat || !seat.isBot) return;
+    if (!isBaiChuBotControlled(seat)) return;
+    const activeSeat = seat!;
     room.botTimer = setTimeout(() => {
-      handleBaiChuTeammateChoice(room, seat.playerId, 'continue');
+      handleBaiChuTeammateChoice(room, activeSeat.playerId, 'continue');
     }, 1500);
     return;
   }
@@ -1891,7 +1917,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
   // 4. Taking pile-on bots (snappy combat tempo)
   if (bc.phase === 'taking' && bc.trumpSuit && bc.defenderSeatIndex !== null) {
     const pendingBot = getOtherActiveSeatsForPileOn(room).find(
-      (idx) => !bc.pileOnDone.has(idx) && room.seats[idx]?.isBot
+      (idx) => !bc.pileOnDone.has(idx) && isBaiChuBotControlled(room.seats[idx])
     );
     if (pendingBot === undefined) return;
     const seat = room.seats[pendingBot]!;
@@ -1924,14 +1950,15 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
     const undefended = bc.bouts.find((b) => !b.defense);
     if (undefended) {
       const defSeat = room.seats[bc.defenderSeatIndex];
-      if (!defSeat || !defSeat.isBot) return;
+      if (!isBaiChuBotControlled(defSeat)) return;
+      const activeDefSeat = defSeat!;
       room.botTimer = setTimeout(() => {
         if (room.phase !== 'playing' || room.baiChu?.phase !== 'playing') return;
-        const move = pickBotBaiChuDefense(defSeat.cards, undefended.attack, bc.trumpSuit!);
+        const move = pickBotBaiChuDefense(activeDefSeat.cards, undefended.attack, bc.trumpSuit!);
         if (move) {
-          handleBaiChuDefend(room, defSeat.playerId, undefended.id, move.id);
+          handleBaiChuDefend(room, activeDefSeat.playerId, undefended.id, move.id);
         } else {
-          handleBaiChuTake(room, defSeat.playerId);
+          handleBaiChuTake(room, activeDefSeat.playerId);
         }
       }, 1350 + refillWait);
       return;
@@ -1945,7 +1972,8 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
       const defSeat = room.seats[defIdx];
 
       if (bc.allyFeedStage === 'asking') {
-        if (!defSeat || !defSeat.isBot) return;
+        if (!isBaiChuBotControlled(defSeat)) return;
+        const activeDefSeat = defSeat!;
         room.botTimer = setTimeout(() => {
           if (
             room.phase !== 'playing' ||
@@ -1957,15 +1985,16 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
           }
           const allyNearlyOut = room.nocDeck.length === 0 && (feedSeat?.cards.length ?? 9) <= 2;
           const defStrong =
-            defSeat.cards.length >= 2 &&
-            defSeat.cards.some((c) => c.suit === bc.trumpSuit || c.rank >= 11);
-          handleBaiChuAllyRespond(room, defSeat.playerId, allyNearlyOut || defStrong);
+            activeDefSeat.cards.length >= 2 &&
+            activeDefSeat.cards.some((c) => c.suit === bc.trumpSuit || c.rank >= 11);
+          handleBaiChuAllyRespond(room, activeDefSeat.playerId, allyNearlyOut || defStrong);
         }, 1350 + refillWait);
         return;
       }
 
       if (bc.allyFeedStage === 'can-ask') {
-        if (!feedSeat || !feedSeat.isBot) return;
+        if (!isBaiChuBotControlled(feedSeat)) return;
+        const activeFeedSeat = feedSeat!;
         room.botTimer = setTimeout(() => {
           if (
             room.phase !== 'playing' ||
@@ -1980,24 +2009,25 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
           const canWinNow =
             room.nocDeck.length === 0 &&
             defCardsLen > 0 &&
-            feedSeat.cards.some((c) => ranks.has(c.rank) && feedSeat.cards.length <= 2);
+            activeFeedSeat.cards.some((c) => ranks.has(c.rank) && activeFeedSeat.cards.length <= 2);
           const safeDump =
             room.nocDeck.length === 0 && defCardsLen >= 2
-              ? feedSeat.cards.find(
+              ? activeFeedSeat.cards.find(
                   (c) => ranks.has(c.rank) && c.suit !== bc.trumpSuit && c.rank <= 11
                 )
               : undefined;
           if (canWinNow || safeDump) {
-            handleBaiChuAllyAsk(room, feedSeat.playerId);
+            handleBaiChuAllyAsk(room, activeFeedSeat.playerId);
           } else {
-            handleBaiChuDoneAttack(room, feedSeat.playerId);
+            handleBaiChuDoneAttack(room, activeFeedSeat.playerId);
           }
         }, 1400 + refillWait);
         return;
       }
 
       if (bc.allyFeedStage === 'approved') {
-        if (!feedSeat || !feedSeat.isBot) return;
+        if (!isBaiChuBotControlled(feedSeat)) return;
+        const activeFeedSeat = feedSeat!;
         room.botTimer = setTimeout(() => {
           if (
             room.phase !== 'playing' ||
@@ -2012,20 +2042,20 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
           const canWinNow =
             room.nocDeck.length === 0 &&
             defCardsLen > 0 &&
-            feedSeat.cards.some((c) => ranks.has(c.rank) && feedSeat.cards.length <= 2);
+            activeFeedSeat.cards.some((c) => ranks.has(c.rank) && activeFeedSeat.cards.length <= 2);
           const safeDump =
             room.nocDeck.length === 0 && defCardsLen >= 2
-              ? feedSeat.cards.find(
+              ? activeFeedSeat.cards.find(
                   (c) => ranks.has(c.rank) && c.suit !== bc.trumpSuit && c.rank <= 11
                 )
               : undefined;
           const chosen = canWinNow
-            ? feedSeat.cards.find((c) => ranks.has(c.rank))
+            ? activeFeedSeat.cards.find((c) => ranks.has(c.rank))
             : safeDump;
           if (chosen) {
-            handleBaiChuAttack(room, feedSeat.playerId, [chosen.id]);
+            handleBaiChuAttack(room, activeFeedSeat.playerId, [chosen.id]);
           } else {
-            handleBaiChuDoneAttack(room, feedSeat.playerId);
+            handleBaiChuDoneAttack(room, activeFeedSeat.playerId);
           }
         }, 1350 + refillWait);
         return;
@@ -2035,7 +2065,8 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
 
     // All bouts defended (or 0 bouts) -> check spotlight attacker
     const botAttackerIdx =
-      bc.activeAttackerSeatIndex !== null && room.seats[bc.activeAttackerSeatIndex]?.isBot
+      bc.activeAttackerSeatIndex !== null &&
+      isBaiChuBotControlled(room.seats[bc.activeAttackerSeatIndex])
         ? bc.activeAttackerSeatIndex
         : null;
 

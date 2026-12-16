@@ -130,6 +130,7 @@ export interface ClientSeatView {
   initials: string;
   accent: string;
   isBot: boolean;
+  botControlled?: boolean;
   isHost: boolean;
   isReady: boolean;
   connected: boolean;
@@ -160,7 +161,7 @@ export interface WinnerSummary {
   seatIndex: number;
   name: string;
   reason: string;
-  standings?: { name: string; points: number; delta: number; totalMatchPoints?: number }[];
+  standings?: { seatIndex?: number; name: string; points: number; delta: number; totalMatchPoints?: number }[];
 }
 
 export interface BaiChuBout {
