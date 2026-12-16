@@ -96,7 +96,7 @@ export function WaitingRoomOverlay({
     <motion.div
       initial={{ opacity: 0, scale: 0.94, y: 10 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
-      className="relative z-20 mx-auto w-full max-w-md rounded-3xl border border-amber-300/40 bg-[#08120f]/90 p-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.68)] backdrop-blur-xl sm:p-5 mland:max-w-[460px] mland:rounded-2xl mland:p-2.5"
+      className="relative z-20 mx-auto max-h-[calc(100dvh-84px)] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/40 bg-[#08120f]/90 p-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.68)] backdrop-blur-xl sm:p-5 mland:max-h-[calc(100dvh-54px)] mland:max-w-[480px] mland:rounded-2xl mland:p-2"
     >
       <div className="flex items-center justify-center gap-2 text-xs font-semibold text-amber-200/90 mland:text-[11px]">
         <Users className="h-3.5 w-3.5" />

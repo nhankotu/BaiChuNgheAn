@@ -135,6 +135,7 @@ export class VoiceMeshManager {
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
+            channelCount: 1,
           },
           video: false,
         }),
@@ -290,7 +291,20 @@ export class VoiceMeshManager {
 
     if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
-        pc.addTrack(track, this.localStream);
+        const sender = pc.addTrack(track, this.localStream);
+        if (track.kind === 'audio') {
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            // Cap voice uplink at 24 kbps mono Opus (~10 MB/h per peer vs ~50 MB/h default)
+            params.encodings[0].maxBitrate = 24000;
+            void sender.setParameters(params).catch(() => {});
+          } catch {
+            // Browser may not support setParameters on audio sender
+          }
+        }
       }
     }
 

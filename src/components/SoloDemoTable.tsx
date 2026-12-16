@@ -652,7 +652,7 @@ export function SoloDemoTable({
       const move = pickBotMove(seat.cards, prevTrick, mode);
       if (move) executePlayCards(turn, move);
       else handlePassTurn(turn);
-    }, 820);
+    }, 1350);
     timersRef.current.push(timer);
     return () => window.clearTimeout(timer);
   }, [mode, dealing, winnerInfo, samPromptOpen, turn, seats, currentTrick, lastPlaySeat, executePlayCards, handlePassTurn]);
@@ -754,7 +754,7 @@ export function SoloDemoTable({
       const next = NEXT_SEAT[turn];
       setTurn(next);
       if (next === 'bottom') setPhomPhase('draw');
-    }, 760);
+    }, 1300);
 
     timersRef.current.push(timer);
     return () => window.clearTimeout(timer);
@@ -1427,7 +1427,7 @@ export function SoloDemoTable({
                 initial={{ scale: 0.9, opacity: 0, y: 12 }}
                 animate={{ scale: 1, opacity: 1, y: 0 }}
                 exit={{ scale: 0.94, opacity: 0 }}
-                className="w-full max-w-sm rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl"
+                className="max-h-[calc(100dvh-20px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl mland:max-w-md mland:p-3.5"
               >
                 <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15 text-amber-300">
                   <Award className="h-7 w-7" />

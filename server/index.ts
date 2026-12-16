@@ -49,127 +49,167 @@ app.get('/api/rooms', (_req, res) => {
   res.json({ rooms: roomManager.listRooms() });
 });
 
-interface IceConfigResponse {
-  iceServers: { urls: string | string[]; username?: string; credential?: string }[];
-  hasTurn: boolean;
-  provider: 'cloudflare' | 'metered' | 'manual' | 'stun-only';
+interface IceServerEntry {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
 }
 
-const DEFAULT_STUN_SERVERS: IceConfigResponse['iceServers'] = [
+interface IceConfigResponse {
+  iceServers: IceServerEntry[];
+  hasTurn: boolean;
+  provider: string;
+  providers: string[];
+  turnCount: number;
+}
+
+const DEFAULT_STUN_SERVERS: IceServerEntry[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
-let cachedIceConfig: { expiresAt: number; payload: IceConfigResponse } | null = null;
+let cachedIcePool: { expiresAt: number; turnEntries: IceServerEntry[]; providers: string[] } | null = null;
+let iceRotateCursor = 0;
+
+function extractTurnEntries(entries: IceServerEntry[]): IceServerEntry[] {
+  return entries.filter((entry) => {
+    const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+    return urls.some((u) => typeof u === 'string' && /^turns?:/i.test(u));
+  });
+}
 
 async function resolveIceServers(): Promise<IceConfigResponse> {
   const now = Date.now();
-  if (cachedIceConfig && now < cachedIceConfig.expiresAt) {
-    return cachedIceConfig.payload;
-  }
+  let turnEntries: IceServerEntry[];
+  let providers: string[];
 
-  // 1. Cloudflare Realtime TURN (free 1TB/mo via CF_TURN_KEY_ID + CF_TURN_API_TOKEN)
-  const cfKeyId = process.env.CF_TURN_KEY_ID?.trim();
-  const cfToken = process.env.CF_TURN_API_TOKEN?.trim();
-  if (cfKeyId && cfToken) {
-    try {
-      const resp = await fetch(
-        `https://rtc.live.cloudflare.com/v1/turn/keys/${cfKeyId}/credentials/generate-ice-servers`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ttl: 86400 }),
-          signal: AbortSignal.timeout(4500),
+  if (cachedIcePool && now < cachedIcePool.expiresAt) {
+    turnEntries = cachedIcePool.turnEntries;
+    providers = cachedIcePool.providers;
+  } else {
+    turnEntries = [];
+    providers = [];
+    const seenKeys = new Set<string>();
+    const addTurns = (providerName: string, list: IceServerEntry[]) => {
+      const onlyTurns = extractTurnEntries(list);
+      let added = 0;
+      for (const item of onlyTurns) {
+        const key = `${Array.isArray(item.urls) ? item.urls.join(',') : item.urls}|${item.username ?? ''}|${item.credential ?? ''}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          turnEntries.push(item);
+          added++;
         }
+      }
+      if (added > 0 && !providers.includes(providerName)) {
+        providers.push(providerName);
+      }
+    };
+
+    // 1. Cloudflare Realtime TURN (free 1TB/mo via CF_TURN_KEY_ID + CF_TURN_API_TOKEN)
+    const cfKeyId = process.env.CF_TURN_KEY_ID?.trim();
+    const cfToken = process.env.CF_TURN_API_TOKEN?.trim();
+    const cfPromise =
+      cfKeyId && cfToken
+        ? fetch(
+            `https://rtc.live.cloudflare.com/v1/turn/keys/${cfKeyId}/credentials/generate-ice-servers`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${cfToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ ttl: 86400 }),
+              signal: AbortSignal.timeout(4500),
+            }
+          )
+            .then(async (r) => (r.ok ? ((await r.json()) as { iceServers?: IceServerEntry | IceServerEntry[] }) : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+
+    // 2. Metered.ca accounts (comma-separated METERED_TURN_URL, METERED_TURN_URL_2..5, METERED_APP_NAME+METERED_API_KEY)
+    const meteredEndpoints: string[] = [];
+    const rawMeteredList = process.env.METERED_TURN_URL?.trim();
+    if (rawMeteredList) {
+      for (const u of rawMeteredList.split(/[,\s;]+/).map((s) => s.trim()).filter(Boolean)) {
+        if (/^https?:\/\//i.test(u)) meteredEndpoints.push(u);
+      }
+    }
+    for (let i = 2; i <= 5; i++) {
+      const extra = process.env[`METERED_TURN_URL_${i}`]?.trim();
+      if (extra && /^https?:\/\//i.test(extra)) meteredEndpoints.push(extra);
+    }
+    const meteredApp = process.env.METERED_APP_NAME?.trim();
+    const meteredKey = process.env.METERED_API_KEY?.trim();
+    if (meteredApp && meteredKey) {
+      meteredEndpoints.push(
+        `https://${meteredApp}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredKey)}`
       );
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          iceServers?: IceConfigResponse['iceServers'] | IceConfigResponse['iceServers'][number];
-        };
-        const rawList = Array.isArray(data.iceServers)
-          ? data.iceServers
-          : data.iceServers
-            ? [data.iceServers]
-            : [];
-        if (rawList.length > 0) {
-          const payload: IceConfigResponse = {
-            iceServers: [...DEFAULT_STUN_SERVERS, ...rawList],
-            hasTurn: true,
-            provider: 'cloudflare',
-          };
-          cachedIceConfig = { expiresAt: now + 5 * 60 * 1000, payload };
-          return payload;
+    }
+    const uniqueMetered = Array.from(new Set(meteredEndpoints));
+    const meteredPromise = Promise.allSettled(
+      uniqueMetered.map((url) =>
+        fetch(url, { signal: AbortSignal.timeout(4500) }).then(async (r) =>
+          r.ok ? ((await r.json()) as IceServerEntry[]) : []
+        )
+      )
+    );
+
+    const [cfData, meteredResults] = await Promise.all([cfPromise, meteredPromise]);
+
+    if (cfData?.iceServers) {
+      const rawList = Array.isArray(cfData.iceServers) ? cfData.iceServers : [cfData.iceServers];
+      addTurns('cloudflare', rawList);
+    }
+
+    // 3. Static / Manual TURN accounts: ExpressTURN / Turnix / Coturn (TURN_URLS + TURN_USERNAME + TURN_CREDENTIAL, _2.._5, & EXTRA_TURN_SERVERS)
+    const suffixes = ['', '_2', '_3', '_4', '_5'];
+    for (const sfx of suffixes) {
+      const urlsRaw = process.env[`TURN_URLS${sfx}`]?.trim();
+      const user = process.env[`TURN_USERNAME${sfx}`]?.trim();
+      const cred = process.env[`TURN_CREDENTIAL${sfx}`]?.trim();
+      if (urlsRaw && user && cred) {
+        const urls = urlsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+        if (urls.length > 0) {
+          addTurns('manual', [{ urls, username: user, credential: cred }]);
         }
       }
-    } catch {
-      // Fallback safely to next provider / STUN
+    }
+    const extraJson = process.env.EXTRA_TURN_SERVERS?.trim();
+    if (extraJson) {
+      try {
+        const parsed = JSON.parse(extraJson) as IceServerEntry | IceServerEntry[];
+        addTurns('extra', Array.isArray(parsed) ? parsed : [parsed]);
+      } catch {
+        // Ignore malformed EXTRA_TURN_SERVERS JSON
+      }
+    }
+
+    for (const resItem of meteredResults) {
+      if (resItem.status === 'fulfilled' && Array.isArray(resItem.value)) {
+        addTurns('metered', resItem.value);
+      }
+    }
+
+    if (turnEntries.length > 0) {
+      cachedIcePool = { expiresAt: now + 5 * 60 * 1000, turnEntries, providers };
     }
   }
 
-  // 2. Metered.ca Free TURN dynamic credentials API (METERED_TURN_URL or METERED_APP_NAME + METERED_API_KEY)
-  const meteredUrlEnv = process.env.METERED_TURN_URL?.trim();
-  const meteredApp = process.env.METERED_APP_NAME?.trim();
-  const meteredKey = process.env.METERED_API_KEY?.trim();
-  const meteredEndpoint =
-    meteredUrlEnv ||
-    (meteredApp && meteredKey
-      ? `https://${meteredApp}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredKey)}`
-      : '');
-  if (meteredEndpoint) {
-    try {
-      const resp = await fetch(meteredEndpoint, { signal: AbortSignal.timeout(4500) });
-      if (resp.ok) {
-        const list = (await resp.json()) as IceConfigResponse['iceServers'];
-        if (Array.isArray(list) && list.length > 0) {
-          const hasTurnEntry = list.some((entry) => {
-            const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
-            return urls.some((u) => typeof u === 'string' && /^turns?:/i.test(u));
-          });
-          const payload: IceConfigResponse = {
-            iceServers: [...DEFAULT_STUN_SERVERS, ...list],
-            hasTurn: hasTurnEntry,
-            provider: 'metered',
-          };
-          cachedIceConfig = { expiresAt: now + 5 * 60 * 1000, payload };
-          return payload;
-        }
-      }
-    } catch {
-      // Fallback safely
-    }
-  }
-
-  // 3. Static / Manual TURN env vars (TURN_URLS + TURN_USERNAME + TURN_CREDENTIAL)
-  const manualUrlsRaw = process.env.TURN_URLS?.trim();
-  const manualUser = process.env.TURN_USERNAME?.trim();
-  const manualCred = process.env.TURN_CREDENTIAL?.trim();
-  if (manualUrlsRaw && manualUser && manualCred) {
-    const urls = manualUrlsRaw
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (urls.length > 0) {
-      const payload: IceConfigResponse = {
-        iceServers: [
-          ...DEFAULT_STUN_SERVERS,
-          { urls, username: manualUser, credential: manualCred },
-        ],
-        hasTurn: true,
-        provider: 'manual',
-      };
-      cachedIceConfig = { expiresAt: now + 5 * 60 * 1000, payload };
-      return payload;
-    }
+  let orderedTurns = turnEntries;
+  if (process.env.TURN_ROTATE === 'true' && turnEntries.length > 1) {
+    const offset = iceRotateCursor % turnEntries.length;
+    iceRotateCursor++;
+    orderedTurns = [...turnEntries.slice(offset), ...turnEntries.slice(0, offset)];
   }
 
   return {
-    iceServers: DEFAULT_STUN_SERVERS,
-    hasTurn: false,
-    provider: 'stun-only',
+    iceServers: [...DEFAULT_STUN_SERVERS, ...orderedTurns],
+    hasTurn: orderedTurns.length > 0,
+    provider: providers.join('+') || 'stun-only',
+    providers,
+    turnCount: orderedTurns.length,
   };
 }
 
