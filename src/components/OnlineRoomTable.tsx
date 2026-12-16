@@ -337,6 +337,7 @@ export function OnlineRoomTable({
   const canPassAttackToMate =
     isMyActiveAttack &&
     bc !== null &&
+    bc.bouts.length > 0 &&
     isBcTeamPhase &&
     !bc.finishOrder.includes(mateIdx) &&
     (room.seats[mateIdx]?.cardCount ?? 0) > 0;
@@ -527,7 +528,7 @@ export function OnlineRoomTable({
         return {
           text:
             bc.bouts.length === 0
-              ? `Chọn 1 hoặc nhiều lá cùng cấp để mở đợt (tối đa ${defenderCardCount} lá)${!isBcTeamPhase ? '' : ', hoặc Mời đồng đội'}`
+              ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (tối đa ${defenderCardCount} lá)`
               : `Tấn thêm cùng cấp trên bàn (tối đa ${defenderCardCount} lá)${!isBcTeamPhase ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
           valid: null,
         };

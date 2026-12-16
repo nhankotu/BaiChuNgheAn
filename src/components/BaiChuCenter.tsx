@@ -132,7 +132,6 @@ export function BaiChuCenter({
   const attSeatName = spotlightSeat !== null ? seatNames[spotlightSeat] : null;
   const defSeatName =
     baiChu.defenderSeatIndex !== null ? seatNames[baiChu.defenderSeatIndex] : null;
-  const isRingSingleMode = baiChu.isOneVsOne || baiChu.finishOrder.length > 0;
   const activeSeatCount = baiChu.activeSeatIndices.filter(
     (idx) => !baiChu.finishOrder.includes(idx)
   ).length;
@@ -513,10 +512,8 @@ export function BaiChuCenter({
           {baiChu.bouts.length === 0 ? (
             <div className="rounded-full border border-white/15 bg-black/30 px-4 py-1.5 text-[11px] font-medium text-stone-200 mland:py-1 mland:text-[10px]">
               {spotlightSeat === mySeatIndex
-                ? isRingSingleMode
-                  ? 'Chọn 1 lá hoặc nhiều lá cùng cấp để mở đợt!'
-                  : 'Chọn 1 lá hoặc nhiều lá cùng cấp để mở đợt (hoặc mời đồng đội)!'
-                : `Đang chờ ${attSeatName} ra bài${isRingSingleMode ? '' : ' hoặc chuyển lượt'}...`}
+                ? 'Chọn 1 lá hoặc nhiều lá cùng cấp để tự mở đợt tấn!'
+                : `Đang chờ ${attSeatName} ra bài mở đợt...`}
             </div>
           ) : (
             <div className="flex max-h-[155px] max-w-[540px] flex-wrap items-center justify-center gap-2 overflow-y-auto overflow-x-hidden px-2 py-1.5 sm:max-h-[240px] sm:gap-3 mland:max-h-[114px] mland:gap-2">
