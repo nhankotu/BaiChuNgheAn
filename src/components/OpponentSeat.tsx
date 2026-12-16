@@ -1,14 +1,16 @@
 import { motion } from 'motion/react';
 import { Bot, Check, Crown, Mic, MicOff, UserPlus, WifiOff, X } from 'lucide-react';
-import type { GameMode } from '../types/card';
-import { CardBackPattern } from './PlayingCard';
+import type { Card, GameMode } from '../types/card';
+import { CardBackPattern, PlayingCard } from './PlayingCard';
 
 export interface SeatDisplayData {
   name: string;
   initials: string;
   accent: string;
   score: number;
+  matchPoints?: number;
   cardCount: number;
+  revealedCards?: Card[];
   passed: boolean;
   declaredSam: boolean;
   isSpeaking: boolean;
@@ -26,6 +28,8 @@ interface OpponentSeatProps {
   isTurn: boolean;
   isWaiting?: boolean;
   mode: GameMode;
+  matchTargetPoints?: number | null;
+  fourColor?: boolean;
   micEnabled: boolean;
   layoutPosition: 'top' | 'left' | 'right';
   canRemoveBot?: boolean;
@@ -37,6 +41,8 @@ export function OpponentSeat({
   isTurn,
   isWaiting = false,
   mode,
+  matchTargetPoints,
+  fourColor = false,
   micEnabled,
   layoutPosition,
   canRemoveBot = false,
@@ -207,8 +213,12 @@ export function OpponentSeat({
           <span className="max-w-[74px] truncate text-[10px] font-semibold text-stone-100 sm:max-w-[96px] sm:text-xs mland:max-w-[72px] mland:text-[9px]">
             {seat.name}
           </span>
-          <span className="text-[9px] font-medium text-amber-300/85 sm:text-[10px] mland:text-[8px]">
-            {seat.score.toLocaleString('vi-VN')} đ
+          <span className="text-[9px] font-bold text-amber-300/90 sm:text-[10px] mland:text-[8px]">
+            {seat.matchPoints !== undefined
+              ? matchTargetPoints
+                ? `${seat.matchPoints}/${matchTargetPoints} điểm`
+                : `${seat.matchPoints} điểm`
+              : `${seat.score.toLocaleString('vi-VN')} điểm`}
           </span>
         </div>
 
@@ -261,33 +271,47 @@ export function OpponentSeat({
         )}
       </div>
 
-      {/* Compact Fanned Card-Back Stack (only when cards > 0) */}
-      {cardCount > 0 && (
-        <div className="relative flex items-center justify-center">
-          <div className="relative h-[40px] w-[42px] sm:h-[52px] sm:w-[54px] mland:h-[30px] mland:w-[34px]">
-            {Array.from({ length: fanPreviewCount }).map((_, idx) => {
-              const offset = idx - (fanPreviewCount - 1) / 2;
-              return (
-                <div
-                  key={idx}
-                  className={`absolute left-1/2 top-0 aspect-[5/7] w-[26px] overflow-hidden rounded-[4px] border-[1.5px] shadow-md transition-colors duration-200 sm:w-[34px] sm:rounded-[5px] mland:w-[20px] ${cardCountStyle.cardBorder}`}
-                  style={{
-                    transform: `translateX(calc(-50% + ${offset * 4}px)) rotate(${offset * 6}deg)`,
-                    transformOrigin: 'bottom center',
-                  }}
-                >
-                  <CardBackPattern />
-                </div>
-              );
-            })}
-            <div
-              className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded-full border px-1.5 py-[1px] text-[10px] font-extrabold shadow-md transition-colors duration-200 mland:text-[9px] ${cardCountStyle.badge}`}
+      {/* Compact Fanned Card-Back OR Revealed Open Hand (for spectators when allowed) */}
+      {cardCount > 0 &&
+        (seat.revealedCards && seat.revealedCards.length > 0 ? (
+          <div className="relative flex max-w-[160px] flex-wrap items-center justify-center -space-x-4 sm:max-w-[200px] sm:-space-x-3 mland:max-w-[130px] mland:-space-x-4">
+            {seat.revealedCards.slice(0, 8).map((c) => (
+              <div key={c.id} className="shrink-0">
+                <PlayingCard card={c} fourColor={fourColor} showHeoLabel={false} size="xs" elevation="table" />
+              </div>
+            ))}
+            <span
+              className={`ml-1 rounded-full border px-1.5 py-[1px] text-[9px] font-extrabold shadow-md ${cardCountStyle.badge}`}
             >
               {cardCount}
+            </span>
+          </div>
+        ) : (
+          <div className="relative flex items-center justify-center">
+            <div className="relative h-[40px] w-[42px] sm:h-[52px] sm:w-[54px] mland:h-[30px] mland:w-[34px]">
+              {Array.from({ length: fanPreviewCount }).map((_, idx) => {
+                const offset = idx - (fanPreviewCount - 1) / 2;
+                return (
+                  <div
+                    key={idx}
+                    className={`absolute left-1/2 top-0 aspect-[5/7] w-[26px] overflow-hidden rounded-[4px] border-[1.5px] shadow-md transition-colors duration-200 sm:w-[34px] sm:rounded-[5px] mland:w-[20px] ${cardCountStyle.cardBorder}`}
+                    style={{
+                      transform: `translateX(calc(-50% + ${offset * 4}px)) rotate(${offset * 6}deg)`,
+                      transformOrigin: 'bottom center',
+                    }}
+                  >
+                    <CardBackPattern />
+                  </div>
+                );
+              })}
+              <div
+                className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded-full border px-1.5 py-[1px] text-[10px] font-extrabold shadow-md transition-colors duration-200 mland:text-[9px] ${cardCountStyle.badge}`}
+              >
+                {cardCount}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        ))}
     </div>
   );
 }

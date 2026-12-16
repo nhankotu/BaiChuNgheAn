@@ -36,6 +36,7 @@ interface BaiChuCenterProps {
   onChooseDirection: (dir: 1 | -1) => void;
   onCedeToTeammate: () => void;
   onTeammateChoice: (choice: 'continue' | 'surrender') => void;
+  onAllyRespond?: (accept: boolean) => void;
 }
 
 function TrumpSuitIcon({ suit }: { suit: Suit }) {
@@ -63,6 +64,7 @@ export function BaiChuCenter({
   onChooseDirection,
   onCedeToTeammate,
   onTeammateChoice,
+  onAllyRespond,
 }: BaiChuCenterProps) {
   const [drawInput, setDrawInput] = useState('1');
   const [takingSecondsLeft, setTakingSecondsLeft] = useState(8);
@@ -130,14 +132,28 @@ export function BaiChuCenter({
   const attSeatName = spotlightSeat !== null ? seatNames[spotlightSeat] : null;
   const defSeatName =
     baiChu.defenderSeatIndex !== null ? seatNames[baiChu.defenderSeatIndex] : null;
+  const isRingSingleMode = baiChu.isOneVsOne || baiChu.finishOrder.length > 0;
+  const activeSeatCount = baiChu.activeSeatIndices.filter(
+    (idx) => !baiChu.finishOrder.includes(idx)
+  ).length;
   const attTeamLabel =
     spotlightSeat !== null
       ? baiChu.isOneVsOne
         ? 'Lượt'
-        : getTeamId(spotlightSeat) === 0
-          ? 'Đội Vàng'
-          : 'Đội Lam'
+        : baiChu.finishOrder.length > 0
+          ? activeSeatCount <= 2
+            ? 'Vòng cuối (2 người)'
+            : 'Vòng 3 người (Độc lập)'
+          : getTeamId(spotlightSeat) === 0
+            ? 'Đội Vàng'
+            : 'Đội Lam'
       : '';
+  const leftTargetSeat = ((baiChu.leaderSeatIndex ?? 0) + 3) % 4;
+  const rightTargetSeat = ((baiChu.leaderSeatIndex ?? 0) + 1) % 4;
+  const allyFeedName =
+    baiChu.allyFeedSeatIndex !== undefined && baiChu.allyFeedSeatIndex !== null
+      ? seatNames[baiChu.allyFeedSeatIndex] ?? 'Đồng đội'
+      : null;
   const totalTableCards = baiChu.bouts.length + baiChu.pileOnCards.length;
   const tableCardSize = totalTableCards >= 5 ? 'xs' : 'sm';
   const isReadyInspect = baiChu.inspectReadySeats.includes(mySeatIndex);
@@ -389,16 +405,20 @@ export function BaiChuCenter({
                   onClick={() => onChooseDirection(-1)}
                   className="interactive-btn flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-3 py-1.5 text-xs font-extrabold text-stone-950 shadow mland:min-h-[34px]"
                 >
-                  <ArrowLeft className="h-4 w-4" />
-                  <span>Tấn Trái</span>
+                  <ArrowLeft className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    Tấn Trái ({seatNames[leftTargetSeat] ?? 'Trái'})
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onChooseDirection(1)}
                   className="interactive-btn flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-3 py-1.5 text-xs font-extrabold text-stone-950 shadow mland:min-h-[34px]"
                 >
-                  <span>Tấn Phải</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <span className="truncate">
+                    Tấn Phải ({seatNames[rightTargetSeat] ?? 'Phải'})
+                  </span>
+                  <ArrowRight className="h-4 w-4 shrink-0" />
                 </button>
               </div>
 
@@ -437,6 +457,51 @@ export function BaiChuCenter({
           </div>
 
           {baiChu.phase === 'playing' &&
+            baiChu.allyFeedSeatIndex !== undefined &&
+            baiChu.allyFeedSeatIndex !== null &&
+            baiChu.bouts.every((b) => b.defense !== null) &&
+            (baiChu.allyFeedStage === 'asking' ? (
+              mySeatIndex === baiChu.defenderSeatIndex ? (
+                <div className="z-20 mb-1.5 flex max-w-md flex-col items-center gap-1.5 rounded-2xl border border-cyan-400/65 bg-[#081b24]/95 px-4 py-2 text-center shadow-2xl backdrop-blur-xl mland:px-3 mland:py-1.5">
+                  <p className="text-xs font-extrabold text-cyan-200 mland:text-[11px]">
+                    Đồng đội {allyFeedName} hỏi: &laquo;Tôi muốn tấn bạn để xả bài!&raquo;
+                  </p>
+                  <p className="text-[10px] text-stone-300 mland:text-[9px]">
+                    Nếu đồng ý, bạn bắt buộc phải đỡ (hoặc ôm nếu không đỡ được) và lượt tấn đối thủ sẽ mở lại.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onAllyRespond?.(false)}
+                      className="interactive-btn min-h-[34px] rounded-full border border-stone-400/45 bg-stone-800 px-3.5 py-1 text-xs font-bold text-stone-200 mland:min-h-[28px] mland:text-[11px]"
+                    >
+                      Từ chối (Kết thúc đợt)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAllyRespond?.(true)}
+                      className="interactive-btn min-h-[34px] rounded-full bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-1 text-xs font-extrabold text-stone-950 shadow mland:min-h-[28px] mland:text-[11px]"
+                    >
+                      Đồng ý cho tấn
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 mland:text-[9px]">
+                  Đang chờ {defSeatName} Đồng ý hoặc Từ chối lời hỏi tấn từ {allyFeedName}...
+                </div>
+              )
+            ) : baiChu.allyFeedStage === 'approved' ? (
+              <div className="mb-1 rounded-full border border-emerald-400/55 bg-emerald-950/85 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 mland:text-[9px]">
+                {defSeatName} đã đồng ý! {allyFeedName} chọn bài tấn đồng đội hoặc đổi ý bấm Kết thúc đợt
+              </div>
+            ) : (
+              <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 mland:text-[9px]">
+                {allyFeedName} có bài trùng cấp — có thể bấm «Hỏi tấn đồng đội» hoặc «Kết thúc đợt»
+              </div>
+            ))}
+
+          {baiChu.phase === 'playing' &&
             baiChu.passedToTeammateFrom !== null &&
             baiChu.bouts.every((b) => b.defense !== null) && (
               <div className="mb-1 rounded-full border border-emerald-400/45 bg-emerald-950/80 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 mland:text-[9px]">
@@ -448,10 +513,10 @@ export function BaiChuCenter({
           {baiChu.bouts.length === 0 ? (
             <div className="rounded-full border border-white/15 bg-black/30 px-4 py-1.5 text-[11px] font-medium text-stone-200 mland:py-1 mland:text-[10px]">
               {spotlightSeat === mySeatIndex
-                ? baiChu.isOneVsOne
+                ? isRingSingleMode
                   ? 'Chọn 1 lá hoặc nhiều lá cùng cấp để mở đợt!'
                   : 'Chọn 1 lá hoặc nhiều lá cùng cấp để mở đợt (hoặc mời đồng đội)!'
-                : `Đang chờ ${attSeatName} ra bài${baiChu.isOneVsOne ? '' : ' hoặc chuyển lượt'}...`}
+                : `Đang chờ ${attSeatName} ra bài${isRingSingleMode ? '' : ' hoặc chuyển lượt'}...`}
             </div>
           ) : (
             <div className="flex max-h-[155px] max-w-[540px] flex-wrap items-center justify-center gap-2 overflow-y-auto overflow-x-hidden px-2 py-1.5 sm:max-h-[240px] sm:gap-3 mland:max-h-[114px] mland:gap-2">
@@ -484,7 +549,13 @@ export function BaiChuCenter({
                       isPower={bout.attack.suit === baiChu.trumpSuit}
                       showHeoLabel={false}
                       pairVisual={pairVisual}
-                      badgeText={bout.attack.suit === baiChu.trumpSuit ? 'Chủ' : undefined}
+                      badgeText={
+                        bout.attack.suit === baiChu.trumpSuit
+                          ? 'Chủ'
+                          : bout.isAllyFeed
+                            ? 'Xả bài'
+                            : undefined
+                      }
                       size={tableCardSize}
                       layoutId={`${roundKey}-${bout.attack.id}`}
                       elevation="table"
@@ -549,7 +620,7 @@ export function BaiChuCenter({
           </p>
           <p className="mt-1 text-[11px] text-stone-300 mland:text-[10px]">
             {isMyTeammateDecision
-              ? 'Nếu bạn đánh tiếp 1 vs 2 và không về cuối, đội mình sẽ THẮNG! Đầu hàng sẽ tính HÒA.'
+              ? 'Nếu bạn đánh tiếp vòng 3 người và không về cuối, đội mình sẽ THẮNG! Đầu hàng sẽ tính HÒA.'
               : `Đang chờ ${seatNames[baiChu.teammateDecisionSeatIndex ?? 0]} chọn Đánh tiếp hay Đầu hàng...`}
           </p>
           {isMyTeammateDecision && (
@@ -566,7 +637,7 @@ export function BaiChuCenter({
                 onClick={() => onTeammateChoice('continue')}
                 className="interactive-btn min-h-[38px] rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-3 py-1 text-xs font-extrabold text-stone-950 shadow mland:min-h-[32px]"
               >
-                Đánh tiếp (1 vs 2)
+                Đánh tiếp (Vòng 3 người)
               </button>
             </div>
           )}

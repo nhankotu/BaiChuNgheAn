@@ -4,13 +4,16 @@ import type {
   ChatMessage,
   ClientRoomState,
   ClientSeatView,
+  ClientSpectatorView,
+  MatchChampionSummary,
+  RoomMatchSettings,
   RoomSummary,
   RoomTimeSettings,
   TimePreset,
   UserProfile,
   WinnerSummary,
 } from '../src/types/multiplayer';
-import { DEFAULT_TIME_SETTINGS } from '../src/types/multiplayer';
+import { DEFAULT_MATCH_SETTINGS, DEFAULT_TIME_SETTINGS } from '../src/types/multiplayer';
 import { createDeck, shuffleDeck, sortPhomBasic, sortSam, sortTlmn } from '../src/engine/deck';
 import {
   calcPhomPoints,
@@ -24,6 +27,8 @@ import {
 import { authStore } from './authStore';
 import {
   buildBaiChuClientView,
+  handleBaiChuAllyAsk,
+  handleBaiChuAllyRespond,
   handleBaiChuAttack,
   handleBaiChuCedeToTeammate,
   handleBaiChuChooseDirection,
@@ -56,12 +61,25 @@ interface ServerSeat {
   micMuted: boolean;
   isSpeaking: boolean;
   score: number;
+  matchPoints: number;
   cards: Card[];
   passed: boolean;
   declaredSam: boolean;
   melds: Card[][];
   discards: Card[];
   eatenIds: string[];
+}
+
+interface ServerSpectator {
+  playerId: string;
+  name: string;
+  initials: string;
+  accent: string;
+  connected: boolean;
+  socketId: string | null;
+  voiceJoined: boolean;
+  micMuted: boolean;
+  isSpeaking: boolean;
 }
 
 interface ServerRoom {
@@ -73,9 +91,14 @@ interface ServerRoom {
   hostId: string;
   roundKey: number;
   seats: (ServerSeat | null)[];
+  spectators: ServerSpectator[];
   turnSeatIndex: number | null;
   turnEndsAt: number | null;
   timeSettings: RoomTimeSettings;
+  matchSettings: RoomMatchSettings;
+  matchRoundNumber: number;
+  matchTeamPoints: [number, number];
+  matchChampion: MatchChampionSummary | null;
   lastWinnerSeatIndex: number | null;
   currentTrick: Card[];
   previousTrick: Card[];
@@ -123,6 +146,21 @@ function sanitizeTimeSettings(raw?: Partial<RoomTimeSettings> | null): RoomTimeS
   };
 }
 
+function sanitizeMatchSettings(raw?: Partial<RoomMatchSettings> | null): RoomMatchSettings {
+  if (!raw) return { ...DEFAULT_MATCH_SETTINGS };
+  let targetPoints: number | null = DEFAULT_MATCH_SETTINGS.targetPoints;
+  if (raw.targetPoints === null) {
+    targetPoints = null;
+  } else if (raw.targetPoints !== undefined) {
+    const n = Math.round(Number(raw.targetPoints));
+    targetPoints = Number.isFinite(n) && n >= 1 ? Math.min(100, n) : null;
+  }
+  return {
+    targetPoints,
+    allowSpectatorReveal: Boolean(raw.allowSpectatorReveal),
+  };
+}
+
 const BOT_PROFILES = [
   { name: 'Bot Minh Anh', initials: 'MA', accent: 'linear-gradient(135deg, #0ea5e9, #0369a1)' },
   { name: 'Bot Hoàng Long', initials: 'HL', accent: 'linear-gradient(135deg, #8b5cf6, #5b21b6)' },
@@ -131,6 +169,7 @@ const BOT_PROFILES = [
 
 export type StateBroadcastFn = (room: ServerRoom) => void;
 export type LobbyBroadcastFn = () => void;
+export type ForceLeaveFn = (socketIds: string[]) => void;
 
 function sortCardsForMode(cards: Card[], mode: GameMode): Card[] {
   if (mode === 'tlmn') return sortTlmn(cards);
@@ -145,10 +184,16 @@ export class RoomManager {
   private fxSeq = 1;
   private onRoomBroadcast: StateBroadcastFn = () => {};
   private onLobbyBroadcast: LobbyBroadcastFn = () => {};
+  private onForceLeaveSockets: ForceLeaveFn = () => {};
 
-  public setBroadcasters(onRoom: StateBroadcastFn, onLobby: LobbyBroadcastFn) {
+  public setBroadcasters(
+    onRoom: StateBroadcastFn,
+    onLobby: LobbyBroadcastFn,
+    onForceLeave: ForceLeaveFn = () => {}
+  ) {
     this.onRoomBroadcast = onRoom;
     this.onLobbyBroadcast = onLobby;
+    this.onForceLeaveSockets = onForceLeave;
   }
 
   private generateRoomCode(): string {
@@ -247,9 +292,11 @@ export class RoomManager {
         hostName: host?.name ?? 'Chủ bàn',
         playerCount: this.getOccupiedSeats(r).length,
         maxPlayers: 4,
+        spectatorCount: r.spectators.length,
         phase: r.phase,
         hasPassword: r.password.length > 0,
         timeSettings: r.timeSettings,
+        matchSettings: r.matchSettings,
       });
     }
     return list;
@@ -257,11 +304,14 @@ export class RoomManager {
 
   public buildClientRoomView(room: ServerRoom, viewerId: string): ClientRoomState {
     const mySeat = room.seats.find((s) => s?.playerId === viewerId);
-    const mySeatIndex = mySeat ? mySeat.seatIndex : 0;
+    const isSpectator = !mySeat && room.spectators.some((s) => s.playerId === viewerId);
+    const mySeatIndex = mySeat ? mySeat.seatIndex : -1;
 
     const seats: (ClientSeatView | null)[] = room.seats.map((seat) => {
       if (!seat) return null;
-      const revealCards = seat.playerId === viewerId || room.phase === 'ended';
+      const revealCards = isSpectator
+        ? room.phase === 'ended' || room.matchSettings.allowSpectatorReveal
+        : seat.playerId === viewerId || room.phase === 'ended';
       return {
         seatIndex: seat.seatIndex,
         playerId: seat.playerId,
@@ -276,6 +326,7 @@ export class RoomManager {
         micMuted: seat.micMuted,
         isSpeaking: seat.isSpeaking,
         score: seat.score,
+        matchPoints: seat.matchPoints,
         cardCount: seat.cards.length,
         cards: revealCards ? seat.cards : [],
         passed: seat.passed,
@@ -286,6 +337,17 @@ export class RoomManager {
       };
     });
 
+    const spectators: ClientSpectatorView[] = room.spectators.map((sp) => ({
+      playerId: sp.playerId,
+      name: sp.name,
+      initials: sp.initials,
+      accent: sp.accent,
+      connected: sp.connected,
+      voiceJoined: sp.voiceJoined,
+      micMuted: sp.micMuted,
+      isSpeaking: sp.isSpeaking,
+    }));
+
     return {
       code: room.code,
       name: room.name,
@@ -294,10 +356,16 @@ export class RoomManager {
       hostId: room.hostId,
       roundKey: room.roundKey,
       mySeatIndex,
+      isSpectator,
       seats,
+      spectators,
       turnSeatIndex: room.turnSeatIndex,
       turnEndsAt: room.turnEndsAt,
       timeSettings: room.timeSettings,
+      matchSettings: room.matchSettings,
+      matchRoundNumber: room.matchRoundNumber,
+      matchTeamPoints: room.matchTeamPoints,
+      matchChampion: room.matchChampion,
       currentTrick: room.currentTrick,
       previousTrick: room.previousTrick,
       lastPlaySeatIndex: room.lastPlaySeatIndex,
@@ -315,7 +383,13 @@ export class RoomManager {
   public createRoom(
     user: UserProfile,
     socketId: string,
-    opts: { name?: string; mode?: GameMode; password?: string; timeSettings?: Partial<RoomTimeSettings> }
+    opts: {
+      name?: string;
+      mode?: GameMode;
+      password?: string;
+      timeSettings?: Partial<RoomTimeSettings>;
+      matchSettings?: Partial<RoomMatchSettings>;
+    }
   ): { ok: true; room: ServerRoom } | { ok: false; error: string } {
     // Leave existing room first if in waiting/ended
     const existing = this.getRoomOfUser(user.id);
@@ -341,6 +415,7 @@ export class RoomManager {
       micMuted: false,
       isSpeaking: false,
       score: user.score,
+      matchPoints: 0,
       cards: [],
       passed: false,
       declaredSam: false,
@@ -358,9 +433,14 @@ export class RoomManager {
       hostId: user.id,
       roundKey: 1,
       seats: [hostSeat, null, null, null],
+      spectators: [],
       turnSeatIndex: null,
       turnEndsAt: null,
       timeSettings: sanitizeTimeSettings(opts.timeSettings),
+      matchSettings: sanitizeMatchSettings(opts.matchSettings),
+      matchRoundNumber: 0,
+      matchTeamPoints: [0, 0],
+      matchChampion: null,
       lastWinnerSeatIndex: null,
       currentTrick: [],
       previousTrick: [],
@@ -390,8 +470,10 @@ export class RoomManager {
   public joinRoom(
     user: UserProfile,
     socketId: string,
-    opts: { code: string; password?: string }
-  ): { ok: true; room: ServerRoom; reconnected: boolean } | { ok: false; error: string } {
+    opts: { code: string; password?: string; spectate?: boolean }
+  ):
+    | { ok: true; room: ServerRoom; reconnected: boolean; asSpectator: boolean; autoSpectated: boolean }
+    | { ok: false; error: string } {
     const code = (opts.code || '').trim().toUpperCase();
     const room = this.rooms.get(code);
     if (!room) {
@@ -408,7 +490,20 @@ export class RoomManager {
       existingSeat.accent = user.accent;
       this.userToRoom.set(user.id, room.code);
       this.onRoomBroadcast(room);
-      return { ok: true, room, reconnected: true };
+      return { ok: true, room, reconnected: true, asSpectator: false, autoSpectated: false };
+    }
+
+    // Reconnect if already spectating this room
+    const existingSpectator = room.spectators.find((s) => s.playerId === user.id);
+    if (existingSpectator) {
+      existingSpectator.connected = true;
+      existingSpectator.socketId = socketId;
+      existingSpectator.name = user.displayName;
+      existingSpectator.initials = user.initials;
+      existingSpectator.accent = user.accent;
+      this.userToRoom.set(user.id, room.code);
+      this.onRoomBroadcast(room);
+      return { ok: true, room, reconnected: true, asSpectator: true, autoSpectated: false };
     }
 
     // Leave any previous room before joining new one
@@ -421,13 +516,32 @@ export class RoomManager {
       return { ok: false, error: 'Sai mật khẩu phòng.' };
     }
 
-    if (room.phase === 'playing') {
-      return { ok: false, error: 'Bàn đang trong ván đấu, vui lòng đợi ván sau.' };
-    }
-
     const emptyIdx = room.seats.findIndex((s) => s === null);
-    if (emptyIdx === -1) {
-      return { ok: false, error: 'Phòng đã đủ 4 người chơi.' };
+    const shouldSpectate = Boolean(opts.spectate) || room.phase === 'playing' || emptyIdx === -1;
+
+    if (shouldSpectate) {
+      room.spectators.push({
+        playerId: user.id,
+        name: user.displayName,
+        initials: user.initials,
+        accent: user.accent,
+        connected: true,
+        socketId,
+        voiceJoined: false,
+        micMuted: false,
+        isSpeaking: false,
+      });
+      this.userToRoom.set(user.id, room.code);
+      this.addSystemChat(room, `👁 ${user.displayName} đã vào xem bàn.`);
+      this.onRoomBroadcast(room);
+      this.onLobbyBroadcast();
+      return {
+        ok: true,
+        room,
+        reconnected: false,
+        asSpectator: true,
+        autoSpectated: !opts.spectate,
+      };
     }
 
     room.seats[emptyIdx] = {
@@ -444,6 +558,7 @@ export class RoomManager {
       micMuted: false,
       isSpeaking: false,
       score: user.score,
+      matchPoints: 0,
       cards: [],
       passed: false,
       declaredSam: false,
@@ -456,29 +571,128 @@ export class RoomManager {
     this.addSystemChat(room, `${user.displayName} đã vào bàn.`);
     this.onRoomBroadcast(room);
     this.onLobbyBroadcast();
-    return { ok: true, room, reconnected: false };
+    return { ok: true, room, reconnected: false, asSpectator: false, autoSpectated: false };
+  }
+
+  public sitDownFromSpectator(userId: string): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.phase === 'playing') {
+      return { ok: false, error: 'Bàn đang trong ván đấu — vui lòng chờ hết ván để ngồi vào ghế.' };
+    }
+    const specIdx = room.spectators.findIndex((s) => s.playerId === userId);
+    if (specIdx === -1) return { ok: false, error: 'Bạn đã ngồi trên bàn chơi.' };
+    const emptyIdx = room.seats.findIndex((s) => s === null);
+    if (emptyIdx === -1) return { ok: false, error: 'Bàn hiện đã đủ 4 người chơi.' };
+
+    const spec = room.spectators.splice(specIdx, 1)[0];
+    const stored = authStore.getUserById(userId);
+    room.seats[emptyIdx] = {
+      seatIndex: emptyIdx,
+      playerId: spec.playerId,
+      name: spec.name,
+      initials: spec.initials,
+      accent: spec.accent,
+      isBot: false,
+      isReady: false,
+      connected: spec.connected,
+      socketId: spec.socketId,
+      voiceJoined: spec.voiceJoined,
+      micMuted: spec.micMuted,
+      isSpeaking: spec.isSpeaking,
+      score: stored?.score ?? 0,
+      matchPoints: 0,
+      cards: [],
+      passed: false,
+      declaredSam: false,
+      melds: [],
+      discards: [],
+      eatenIds: [],
+    };
+    this.addSystemChat(room, `${spec.name} đã ngồi vào ghế số ${emptyIdx + 1}.`);
+    this.onRoomBroadcast(room);
+    this.onLobbyBroadcast();
+    return { ok: true };
+  }
+
+  public stepDownToSpectator(userId: string): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.phase === 'playing') {
+      return { ok: false, error: 'Đang trong ván đấu, chưa thể rời ghế ra xem.' };
+    }
+    const seatIdx = room.seats.findIndex((s) => s?.playerId === userId);
+    if (seatIdx === -1) return { ok: false, error: 'Bạn đang ở chế độ Xem bàn.' };
+
+    const otherHumans = room.seats.filter(
+      (s): s is ServerSeat => s !== null && !s.isBot && s.playerId !== userId
+    );
+    if (otherHumans.length === 0) {
+      return { ok: false, error: 'Cần ít nhất 1 người chơi thật khác trên bàn trước khi lùi ra xem.' };
+    }
+
+    const seat = room.seats[seatIdx]!;
+    room.seats[seatIdx] = null;
+    if (room.hostId === userId) {
+      room.hostId = otherHumans[0].playerId;
+      otherHumans[0].isReady = true;
+      this.addSystemChat(room, `${otherHumans[0].name} trở thành chủ bàn mới.`);
+    }
+
+    room.spectators.push({
+      playerId: seat.playerId,
+      name: seat.name,
+      initials: seat.initials,
+      accent: seat.accent,
+      connected: seat.connected,
+      socketId: seat.socketId,
+      voiceJoined: seat.voiceJoined,
+      micMuted: seat.micMuted,
+      isSpeaking: seat.isSpeaking,
+    });
+    this.addSystemChat(room, `👁 ${seat.name} chuyển sang chế độ Xem bàn.`);
+    this.onRoomBroadcast(room);
+    this.onLobbyBroadcast();
+    return { ok: true };
   }
 
   public handleSocketDisconnect(socketId: string) {
     for (const room of this.rooms.values()) {
       const seat = room.seats.find((s) => s?.socketId === socketId);
-      if (!seat) continue;
-      seat.connected = false;
-      seat.socketId = null;
-      seat.voiceJoined = false;
-      seat.isSpeaking = false;
-
-      if (room.phase === 'waiting') {
-        // Grace period or keep seat? Wait 10s? For instant UX during quick reload keep seat as disconnected for 20s,
-        // or if explicit leave, remove immediately. Here we mark disconnected so F5 reconnects seamlessly!
+      if (seat) {
+        seat.connected = false;
+        seat.socketId = null;
+        seat.voiceJoined = false;
+        seat.isSpeaking = false;
+        this.onRoomBroadcast(room);
+        continue;
       }
-      this.onRoomBroadcast(room);
+
+      const specIdx = room.spectators.findIndex((s) => s.socketId === socketId);
+      if (specIdx !== -1) {
+        const sp = room.spectators[specIdx];
+        sp.connected = false;
+        sp.socketId = null;
+        sp.voiceJoined = false;
+        sp.isSpeaking = false;
+        this.onRoomBroadcast(room);
+      }
     }
   }
 
   public leaveRoom(userId: string, forceRemove = false): ServerRoom | null {
     const room = this.getRoomOfUser(userId);
     if (!room) return null;
+
+    const specIdx = room.spectators.findIndex((s) => s.playerId === userId);
+    if (specIdx !== -1) {
+      const sp = room.spectators.splice(specIdx, 1)[0];
+      this.userToRoom.delete(userId);
+      this.addSystemChat(room, `👁 ${sp.name} đã ngừng xem bàn.`);
+      this.onRoomBroadcast(room);
+      this.onLobbyBroadcast();
+      return room;
+    }
 
     const seatIdx = room.seats.findIndex((s) => s?.playerId === userId);
     if (seatIdx === -1) {
@@ -503,7 +717,15 @@ export class RoomManager {
     const remainingHumans = room.seats.filter((s): s is ServerSeat => s !== null && !s.isBot);
     if (remainingHumans.length === 0) {
       this.clearTimers(room);
+      const displacedSocketIds: string[] = [];
+      for (const sp of room.spectators) {
+        this.userToRoom.delete(sp.playerId);
+        if (sp.socketId) displacedSocketIds.push(sp.socketId);
+      }
       this.rooms.delete(room.code);
+      if (displacedSocketIds.length > 0) {
+        this.onForceLeaveSockets(displacedSocketIds);
+      }
       this.onLobbyBroadcast();
       return null;
     }
@@ -574,6 +796,42 @@ export class RoomManager {
     return { ok: true };
   }
 
+  public setMatchSettings(
+    userId: string,
+    rawSettings: Partial<RoomMatchSettings>
+  ): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới chỉnh được luật điểm.' };
+    if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu, chưa thể đổi luật điểm.' };
+
+    room.matchSettings = sanitizeMatchSettings(rawSettings);
+    const targetTxt =
+      room.matchSettings.targetPoints === null ? 'Đánh tự do' : `Chạm ${room.matchSettings.targetPoints} điểm`;
+    const viewTxt = room.matchSettings.allowSpectatorReveal ? 'Người xem thấy bài mở' : 'Người xem úp bài kín';
+    this.addSystemChat(room, `Chủ bàn cập nhật: ${targetTxt} · ${viewTxt}.`);
+    this.onRoomBroadcast(room);
+    this.onLobbyBroadcast();
+    return { ok: true };
+  }
+
+  public resetMatchScores(userId: string): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới đặt lại điểm trận.' };
+    if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu.' };
+
+    for (const s of room.seats) {
+      if (s) s.matchPoints = 0;
+    }
+    room.matchTeamPoints = [0, 0];
+    room.matchRoundNumber = 0;
+    room.matchChampion = null;
+    this.addSystemChat(room, 'Chủ bàn đã đặt lại bảng điểm trận về 0.');
+    this.onRoomBroadcast(room);
+    return { ok: true };
+  }
+
   public toggleReady(userId: string): { ok: boolean; error?: string } {
     const room = this.getRoomOfUser(userId);
     if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
@@ -615,7 +873,8 @@ export class RoomManager {
       voiceJoined: false,
       micMuted: true,
       isSpeaking: false,
-      score: 100000,
+      score: 0,
+      matchPoints: 0,
       cards: [],
       passed: false,
       declaredSam: false,
@@ -675,6 +934,17 @@ export class RoomManager {
     }
 
     this.clearTimers(room);
+
+    // Starting after a completed match resets match points cleanly
+    if (room.matchChampion !== null) {
+      for (const s of room.seats) {
+        if (s) s.matchPoints = 0;
+      }
+      room.matchTeamPoints = [0, 0];
+      room.matchRoundNumber = 0;
+      room.matchChampion = null;
+    }
+    room.matchRoundNumber += 1;
 
     if (room.mode === 'baichu') {
       room.currentTrick = [];
@@ -749,14 +1019,16 @@ export class RoomManager {
     const room = this.getRoomOfUser(userId);
     if (!room) return;
     const seat = room.seats.find((s) => s?.playerId === userId);
-    if (!seat) return;
+    const spectator = seat ? undefined : room.spectators.find((s) => s.playerId === userId);
+    const senderName = seat?.name ?? (spectator ? `👁 ${spectator.name}` : null);
+    if (!senderName) return;
     const clean = (text || '').trim().slice(0, 180);
     if (!clean) return;
 
     room.chat.push({
       id: crypto.randomUUID(),
       senderId: userId,
-      senderName: seat.name,
+      senderName,
       text: clean,
       timestamp: Date.now(),
     });
@@ -925,40 +1197,92 @@ export class RoomManager {
   private finishTlmnOrSamRound(room: ServerRoom, winnerSeat: ServerSeat) {
     this.clearTimers(room);
     const occupied = this.getOccupiedSeats(room);
-    const baseStake = 5000;
-    const standings: { name: string; points: number; delta: number }[] = [];
-    let totalPot = 0;
+    const others = occupied
+      .filter((s) => s.seatIndex !== winnerSeat.seatIndex)
+      .sort((a, b) => a.cards.length - b.cards.length);
+    const ordered = [winnerSeat, ...others];
 
-    for (const s of occupied) {
-      if (s.seatIndex === winnerSeat.seatIndex) continue;
-      const loss = s.cards.length * baseStake;
-      totalPot += loss;
-      if (!s.isBot) {
-        s.score = authStore.updateUserScore(s.playerId, -loss, false);
+    const standings: { name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
+    ordered.forEach((s, rankIdx) => {
+      const isWinner = rankIdx === 0;
+      let pts = 0;
+      if (ordered.length === 2) {
+        pts = isWinner ? (winnerSeat.declaredSam ? 2 : 1) : 0;
       } else {
-        s.score = Math.max(0, s.score - loss);
+        if (rankIdx === 0) pts = winnerSeat.declaredSam ? 4 : 3;
+        else if (rankIdx === 1) pts = 2;
+        else if (rankIdx === 2 && ordered.length >= 4) pts = 1;
+        else pts = 0;
       }
-      standings.push({ name: s.name, points: s.cards.length, delta: -loss });
-    }
+      s.matchPoints += pts;
+      if (!s.isBot && (pts > 0 || isWinner)) {
+        s.score = authStore.updateUserScore(s.playerId, pts, isWinner);
+      } else if (s.isBot) {
+        s.score += pts;
+      }
+      standings.push({
+        name: s.name,
+        points: s.cards.length,
+        delta: pts,
+        totalMatchPoints: s.matchPoints,
+      });
+    });
 
-    if (!winnerSeat.isBot) {
-      winnerSeat.score = authStore.updateUserScore(winnerSeat.playerId, totalPot, true);
-    } else {
-      winnerSeat.score += totalPot;
-    }
-    standings.unshift({ name: winnerSeat.name, points: 0, delta: totalPot });
-
+    const winnerDelta = standings[0]?.delta ?? 1;
     room.phase = 'ended';
     room.turnSeatIndex = null;
     room.lastWinnerSeatIndex = winnerSeat.seatIndex;
     room.winner = {
       seatIndex: winnerSeat.seatIndex,
       name: winnerSeat.name,
-      reason: room.mode === 'tlmn' ? 'Tới nhất Tiến Lên Miền Nam' : 'Về nhất Sâm Lốc',
+      reason:
+        room.mode === 'tlmn'
+          ? `Tới nhất Tiến Lên MN (+${winnerDelta} điểm)`
+          : winnerSeat.declaredSam
+            ? `Ăn Sâm thành công (+${winnerDelta} điểm)`
+            : `Về nhất Sâm Lốc (+${winnerDelta} điểm)`,
       standings,
     };
-    this.setFx(room, 'win', 'CHIẾN THẮNG!', `${winnerSeat.name} đã hết bài`);
-    this.addSystemChat(room, `${winnerSeat.name} thắng ván (+${totalPot.toLocaleString('vi-VN')} đ).`);
+
+    const target = room.matchSettings.targetPoints;
+    if (target !== null) {
+      const contenders = occupied.filter((s) => s.matchPoints >= target);
+      if (contenders.length > 0) {
+        contenders.sort((a, b) => {
+          if (b.matchPoints !== a.matchPoints) return b.matchPoints - a.matchPoints;
+          if (a.seatIndex === winnerSeat.seatIndex) return -1;
+          if (b.seatIndex === winnerSeat.seatIndex) return 1;
+          return 0;
+        });
+        const champ = contenders[0];
+        room.matchChampion = {
+          title: `${champ.name} Vô Địch!`,
+          subtitle: `Đạt ${champ.matchPoints}/${target} điểm sau ${room.matchRoundNumber} ván`,
+          targetPoints: target,
+          winnerSeatIndex: champ.seatIndex,
+          finalBoard: [...occupied]
+            .sort((a, b) => b.matchPoints - a.matchPoints)
+            .map((s) => ({
+              label: s.name,
+              points: s.matchPoints,
+              isWinner: s.seatIndex === champ.seatIndex,
+            })),
+        };
+      }
+    }
+
+    if (room.matchChampion) {
+      this.setFx(
+        room,
+        'win',
+        'VÔ ĐỊCH TRẬN!',
+        `${room.matchChampion.title} · ${room.matchChampion.subtitle}`
+      );
+      this.addSystemChat(room, `🏆 ${room.matchChampion.title} (${room.matchChampion.subtitle})`);
+    } else {
+      this.setFx(room, 'win', 'CHIẾN THẮNG!', `${winnerSeat.name} về nhất (+${winnerDelta} điểm)`);
+      this.addSystemChat(room, `${winnerSeat.name} về nhất (+${winnerDelta} điểm).`);
+    }
 
     for (const s of occupied) {
       s.isReady = s.playerId === room.hostId || s.isBot;
@@ -1109,41 +1433,45 @@ export class RoomManager {
     });
 
     let champ = instantWinner;
+    scored.sort((a, b) => {
+      if (champ) {
+        if (a.seat.seatIndex === champ.seatIndex) return -1;
+        if (b.seat.seatIndex === champ.seatIndex) return 1;
+      }
+      return a.pts - b.pts;
+    });
     if (!champ) {
-      scored.sort((a, b) => a.pts - b.pts);
       champ = scored[0].seat;
     }
 
-    const standings: { name: string; points: number; delta: number }[] = [];
-    let pot = 0;
-
-    for (const item of scored) {
-      if (item.seat.seatIndex === champ.seatIndex) continue;
-      const penalty = instantWinner ? 30000 : item.burned ? 25000 : 10000;
-      pot += penalty;
-      if (!item.seat.isBot) {
-        item.seat.score = authStore.updateUserScore(item.seat.playerId, -penalty, false);
+    const standings: { name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
+    scored.forEach((item, rankIdx) => {
+      const isWinner = rankIdx === 0;
+      let pts = 0;
+      if (scored.length === 2) {
+        pts = isWinner ? (instantWinner ? 2 : 1) : 0;
       } else {
-        item.seat.score = Math.max(0, item.seat.score - penalty);
+        if (rankIdx === 0) pts = instantWinner ? 4 : 3;
+        else if (rankIdx === 1) pts = item.burned ? 0 : 2;
+        else if (rankIdx === 2 && scored.length >= 4) pts = item.burned ? 0 : 1;
+        else pts = 0;
+      }
+      item.seat.matchPoints += pts;
+      if (!item.seat.isBot && (pts > 0 || isWinner)) {
+        item.seat.score = authStore.updateUserScore(item.seat.playerId, pts, isWinner);
+      } else if (item.seat.isBot) {
+        item.seat.score += pts;
       }
       standings.push({
         name: item.seat.name,
         points: item.rawPts,
-        delta: -penalty,
+        delta: pts,
+        totalMatchPoints: item.seat.matchPoints,
       });
-    }
-
-    if (!champ.isBot) {
-      champ.score = authStore.updateUserScore(champ.playerId, pot, true);
-    } else {
-      champ.score += pot;
-    }
-    const champScored = scored.find((x) => x.seat.seatIndex === champ!.seatIndex);
-    standings.unshift({
-      name: champ.name,
-      points: champScored?.rawPts ?? 0,
-      delta: pot,
     });
+
+    const winnerDelta = standings[0]?.delta ?? 1;
+    const champScored = scored[0];
 
     room.phase = 'ended';
     room.phomPhase = 'ended';
@@ -1153,18 +1481,55 @@ export class RoomManager {
       seatIndex: champ.seatIndex,
       name: champ.name,
       reason: instantWinner
-        ? 'Ù Phỏm — 0 điểm rác!'
-        : `Hạ bài tổng kết · ${champScored?.rawPts ?? 0} điểm`,
+        ? `Ù Phỏm — 0 điểm rác (+${winnerDelta} điểm)!`
+        : `Hạ bài tổng kết · ${champScored?.rawPts ?? 0} điểm (+${winnerDelta} điểm)`,
       standings,
     };
 
-    this.setFx(
-      room,
-      'win',
-      instantWinner ? 'Ù PHỎM!' : 'HẠ BÀI!',
-      `${champ.name} về nhất (+${pot.toLocaleString('vi-VN')} đ)`
-    );
-    this.addSystemChat(room, `${champ.name} thắng ván Phỏm (+${pot.toLocaleString('vi-VN')} đ).`);
+    const target = room.matchSettings.targetPoints;
+    if (target !== null) {
+      const contenders = occupied.filter((s) => s.matchPoints >= target);
+      if (contenders.length > 0) {
+        contenders.sort((a, b) => {
+          if (b.matchPoints !== a.matchPoints) return b.matchPoints - a.matchPoints;
+          if (a.seatIndex === champ!.seatIndex) return -1;
+          if (b.seatIndex === champ!.seatIndex) return 1;
+          return 0;
+        });
+        const matchChamp = contenders[0];
+        room.matchChampion = {
+          title: `${matchChamp.name} Vô Địch!`,
+          subtitle: `Đạt ${matchChamp.matchPoints}/${target} điểm sau ${room.matchRoundNumber} ván`,
+          targetPoints: target,
+          winnerSeatIndex: matchChamp.seatIndex,
+          finalBoard: [...occupied]
+            .sort((a, b) => b.matchPoints - a.matchPoints)
+            .map((s) => ({
+              label: s.name,
+              points: s.matchPoints,
+              isWinner: s.seatIndex === matchChamp.seatIndex,
+            })),
+        };
+      }
+    }
+
+    if (room.matchChampion) {
+      this.setFx(
+        room,
+        'win',
+        'VÔ ĐỊCH TRẬN!',
+        `${room.matchChampion.title} · ${room.matchChampion.subtitle}`
+      );
+      this.addSystemChat(room, `🏆 ${room.matchChampion.title} (${room.matchChampion.subtitle})`);
+    } else {
+      this.setFx(
+        room,
+        'win',
+        instantWinner ? 'Ù PHỎM!' : 'HẠ BÀI!',
+        `${champ.name} về nhất (+${winnerDelta} điểm)`
+      );
+      this.addSystemChat(room, `${champ.name} thắng ván Phỏm (+${winnerDelta} điểm).`);
+    }
 
     for (const s of occupied) {
       s.isReady = s.playerId === room.hostId || s.isBot;
@@ -1323,6 +1688,24 @@ export class RoomManager {
       get timeSettings() {
         return room.timeSettings;
       },
+      get matchSettings() {
+        return room.matchSettings;
+      },
+      get matchRoundNumber() {
+        return room.matchRoundNumber;
+      },
+      get matchTeamPoints() {
+        return room.matchTeamPoints;
+      },
+      set matchTeamPoints(v) {
+        room.matchTeamPoints = v;
+      },
+      get matchChampion() {
+        return room.matchChampion;
+      },
+      set matchChampion(v) {
+        room.matchChampion = v;
+      },
       get nocDeck() {
         return room.nocDeck;
       },
@@ -1427,6 +1810,18 @@ export class RoomManager {
     return handleBaiChuDoneAttack(this.asBaiChuContext(room), userId);
   }
 
+  public baiChuAllyAsk(userId: string) {
+    const room = this.getRoomOfUser(userId);
+    if (!room || room.mode !== 'baichu') return { ok: false, error: 'Không ở phòng Bài Chủ.' };
+    return handleBaiChuAllyAsk(this.asBaiChuContext(room), userId);
+  }
+
+  public baiChuAllyRespond(userId: string, accept: boolean) {
+    const room = this.getRoomOfUser(userId);
+    if (!room || room.mode !== 'baichu') return { ok: false, error: 'Không ở phòng Bài Chủ.' };
+    return handleBaiChuAllyRespond(this.asBaiChuContext(room), userId, accept);
+  }
+
   public baiChuTake(userId: string) {
     const room = this.getRoomOfUser(userId);
     if (!room || room.mode !== 'baichu') return { ok: false, error: 'Không ở phòng Bài Chủ.' };
@@ -1462,8 +1857,10 @@ export class RoomManager {
     const room = this.getRoomOfUser(userId);
     if (!room) return null;
     const seat = room.seats.find((s) => s?.playerId === userId);
-    if (!seat) return null;
-    Object.assign(seat, patch);
+    const spec = seat ? undefined : room.spectators.find((s) => s.playerId === userId);
+    const target = seat ?? spec;
+    if (!target) return null;
+    Object.assign(target, patch);
     this.onRoomBroadcast(room);
     return room;
   }

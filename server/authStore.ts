@@ -138,7 +138,7 @@ class AuthStore {
         initials: computeInitials(displayName),
         accent: input.accent || AVATAR_ACCENTS[Math.floor(Math.random() * AVATAR_ACCENTS.length)],
         passwordHash: hashPassword(password),
-        score: 100000,
+        score: 0,
         wins: 0,
         createdAt: Date.now(),
       };
@@ -163,7 +163,7 @@ class AuthStore {
       initials: computeInitials(displayName),
       accent: accent || AVATAR_ACCENTS[Math.floor(Math.random() * AVATAR_ACCENTS.length)],
       passwordHash: hashPassword(crypto.randomBytes(8).toString('hex')),
-      score: 100000,
+      score: 0,
       wins: 0,
       createdAt: Date.now(),
     };

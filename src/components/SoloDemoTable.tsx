@@ -82,10 +82,10 @@ const BASE_SEATS: Omit<
   SeatState,
   'cards' | 'passed' | 'declaredSam' | 'melds' | 'discards' | 'eatenIds' | 'isSpeaking'
 >[] = [
-  { id: 'bottom', name: 'Bạn (Offline)', initials: 'BẠN', accent: 'linear-gradient(135deg, #d97706, #92400e)', score: 125000 },
-  { id: 'right', name: 'Bot Minh Anh', initials: 'MA', accent: 'linear-gradient(135deg, #0ea5e9, #0369a1)', score: 98400 },
-  { id: 'top', name: 'Bot Hoàng Long', initials: 'HL', accent: 'linear-gradient(135deg, #8b5cf6, #5b21b6)', score: 142000 },
-  { id: 'left', name: 'Bot Bảo Ngọc', initials: 'BN', accent: 'linear-gradient(135deg, #ec4899, #9d174d)', score: 86500 },
+  { id: 'bottom', name: 'Bạn (Offline)', initials: 'BẠN', accent: 'linear-gradient(135deg, #d97706, #92400e)', score: 0 },
+  { id: 'right', name: 'Bot Minh Anh', initials: 'MA', accent: 'linear-gradient(135deg, #0ea5e9, #0369a1)', score: 0 },
+  { id: 'top', name: 'Bot Hoàng Long', initials: 'HL', accent: 'linear-gradient(135deg, #8b5cf6, #5b21b6)', score: 0 },
+  { id: 'left', name: 'Bot Bảo Ngọc', initials: 'BN', accent: 'linear-gradient(135deg, #ec4899, #9d174d)', score: 0 },
 ];
 
 function sortHandForMode(cards: Card[], mode: GameMode, groupSort: boolean): Card[] {
@@ -274,23 +274,46 @@ export function SoloDemoTable({
     [activeBottomCards, selectedIds]
   );
 
+  const isBcTeamPhase = bc !== null && !bc.isOneVsOne && bc.finishOrder.length === 0;
   const bcSpotlightSeat = bc ? bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex : null;
   const isBcAttackerTeam =
     bc !== null &&
     bc.phase === 'playing' &&
     bc.attackerSeatIndex !== null &&
-    (bc.isOneVsOne ? bc.attackerSeatIndex === 0 : getTeamId(0) === getTeamId(bc.attackerSeatIndex)) &&
+    (isBcTeamPhase ? getTeamId(0) === getTeamId(bc.attackerSeatIndex) : bc.attackerSeatIndex === 0) &&
     !bc.finishOrder.includes(0);
   const isBcMyActiveAttack =
     bc !== null &&
     bc.phase === 'playing' &&
+    bc.allyFeedSeatIndex == null &&
     bcSpotlightSeat === 0 &&
     !bc.finishOrder.includes(0) &&
+    !bc.bouts.some((b) => !b.defense);
+  const isBcMyAllyCanAsk =
+    bc !== null &&
+    bc.phase === 'playing' &&
+    isBcTeamPhase &&
+    bc.allyFeedSeatIndex === 0 &&
+    bc.allyFeedStage === 'can-ask' &&
+    !bc.bouts.some((b) => !b.defense);
+  const isBcMyAllyAsking =
+    bc !== null &&
+    bc.phase === 'playing' &&
+    isBcTeamPhase &&
+    bc.allyFeedSeatIndex === 0 &&
+    bc.allyFeedStage === 'asking' &&
+    !bc.bouts.some((b) => !b.defense);
+  const isBcMyAllyApproved =
+    bc !== null &&
+    bc.phase === 'playing' &&
+    isBcTeamPhase &&
+    bc.allyFeedSeatIndex === 0 &&
+    bc.allyFeedStage === 'approved' &&
     !bc.bouts.some((b) => !b.defense);
   const bcCanPassToMate =
     isBcMyActiveAttack &&
     bc !== null &&
-    !bc.isOneVsOne &&
+    isBcTeamPhase &&
     bcState !== null &&
     !bc.finishOrder.includes(2) &&
     bcState.seats[2].cards.length > 0;
@@ -395,6 +418,13 @@ export function SoloDemoTable({
         return { text: 'Chọn 1 hoặc nhiều lá cùng cấp để Gửi ôm, hoặc bấm Xong', valid: null };
       }
       if (isBcDefender) {
+        if (bc.allyFeedSeatIndex != null && bc.allyFeedStage === 'asking' && bcState) {
+          const askerName = bcState.seats[bc.allyFeedSeatIndex]?.name ?? 'Đồng đội';
+          return {
+            text: `${askerName} đang hỏi muốn tấn bạn để xả bài — chọn Đồng ý hoặc Từ chối ở giữa bàn`,
+            valid: null,
+          };
+        }
         if (undefendedBouts.length === 0) return { text: 'Bạn đã đỡ hết! Đang chờ phe tấn...', valid: true };
         if (defensePairs.length === 0) {
           return {
@@ -411,6 +441,38 @@ export function SoloDemoTable({
               ? `Đã ghép đủ ${defensePairs.length}/${undefendedBouts.length} cặp màu · Bấm Đỡ bài!`
               : `Đã ghép ${defensePairs.length}/${undefendedBouts.length} cặp · Chọn tiếp hoặc bấm Đỡ bài (${defensePairs.length})`,
           valid: true,
+        };
+      }
+      if (isBcMyAllyCanAsk) {
+        return {
+          text: 'Đồng đội đã đỡ hết! Bấm «Hỏi tấn đồng đội» nếu muốn xả bài (mở lại lượt đối thủ), hoặc bấm «Kết thúc đợt»',
+          valid: null,
+        };
+      }
+      if (isBcMyAllyAsking) {
+        return {
+          text: 'Đang chờ đồng đội trả lời Đồng ý hoặc Từ chối...',
+          valid: null,
+        };
+      }
+      if (isBcMyAllyApproved) {
+        if (selectedCards.length >= 1) {
+          const check = canAttackBaiChuCards(
+            selectedCards,
+            bc.bouts,
+            bc.pileOnCards,
+            bcDefenderCardCount
+          );
+          return {
+            text: check.valid
+              ? `Tấn đồng đội ${selectedCards.length} lá (Mở lại lượt đối thủ nếu đỡ xong!)`
+              : check.reason ?? 'Bài tấn chưa hợp lệ',
+            valid: check.valid,
+          };
+        }
+        return {
+          text: 'Đồng đội đã đồng ý! Chọn lá trùng cấp để Tấn đồng đội, hoặc đổi ý bấm «Thôi · Kết thúc đợt»',
+          valid: null,
         };
       }
       if (isBcMyActiveAttack) {
@@ -440,8 +502,8 @@ export function SoloDemoTable({
         return {
           text:
             bc.bouts.length === 0
-              ? `Chọn 1 hoặc nhiều lá cùng cấp mở đợt (tối đa ${bcDefenderCardCount} lá)${bc.isOneVsOne ? '' : ', hoặc Mời đồng đội'}`
-              : `Tấn thêm cùng cấp trên bàn (tối đa ${bcDefenderCardCount} lá)${bc.isOneVsOne ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
+              ? `Chọn 1 hoặc nhiều lá cùng cấp mở đợt (tối đa ${bcDefenderCardCount} lá)${!isBcTeamPhase ? '' : ', hoặc Mời đồng đội'}`
+              : `Tấn thêm cùng cấp trên bàn (tối đa ${bcDefenderCardCount} lá)${!isBcTeamPhase ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
           valid: null,
         };
       }
@@ -473,7 +535,7 @@ export function SoloDemoTable({
     if (!res.combo) return { text: 'Bộ bài chưa hợp lệ', valid: false };
     if (!res.valid) return { text: `${res.combo.label} · Chưa thắng được bài trên bàn`, valid: false };
     return { text: res.isChop ? `${res.combo.label} · CHẶT ĐƯỢC!` : `${res.combo.label} · Hợp lệ`, valid: true };
-  }, [mode, winnerInfo, bcState, bc, isBcDefender, isBcMyActiveAttack, isBcAttackerTeam, bcDefenderCardCount, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
+  }, [mode, winnerInfo, bcState, bc, isBcDefender, isBcMyActiveAttack, isBcMyAllyCanAsk, isBcMyAllyAsking, isBcMyAllyApproved, canBcAttackerAddMore, bcCanPassToMate, isBcAttackerTeam, bcDefenderCardCount, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
 
   const canPlaySelected = useMemo(() => {
     if (mode === 'baichu' && bc) {
@@ -485,7 +547,7 @@ export function SoloDemoTable({
         return canPileOnBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards).valid;
       }
       if (bc.phase !== 'playing') return false;
-      if (isBcMyActiveAttack) {
+      if (isBcMyActiveAttack || isBcMyAllyApproved) {
         return canAttackBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards, bcDefenderCardCount).valid;
       }
       return false;
@@ -495,7 +557,7 @@ export function SoloDemoTable({
     if (selectedCards.length === 0) return false;
     const prev = currentTrick.length > 0 && lastPlaySeat !== 'bottom' ? currentTrick : null;
     return mode === 'tlmn' ? canBeatTlmn(selectedCards, prev).valid : canBeatSam(selectedCards, prev).valid;
-  }, [mode, bc, isBcTakingParticipant, isBcDefender, isBcMyActiveAttack, bcDefenderCardCount, defensePairs.length, winnerInfo, turn, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
+  }, [mode, bc, isBcTakingParticipant, isBcDefender, isBcMyActiveAttack, isBcMyAllyApproved, bcDefenderCardCount, defensePairs.length, winnerInfo, turn, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
 
   const advanceTlmnTurn = useCallback(
     (nextSeats: Record<SeatId, SeatState>, fromSeat: SeatId, trickCards: Card[], trickOwner: SeatId | null) => {
@@ -758,9 +820,9 @@ export function SoloDemoTable({
           bc.bouts,
           bc.pileOnCards,
           bc.trumpSuit,
-          bc.defenderSeatIndex === 2
+          isBcTeamPhase && bc.defenderSeatIndex === 2
         );
-      } else if (isBcMyActiveAttack) {
+      } else if (isBcMyActiveAttack || isBcMyAllyApproved) {
         suggested = pickBotBaiChuAttackWave(
           activeBottomCards,
           bc.bouts,
@@ -806,7 +868,7 @@ export function SoloDemoTable({
       }
       const cardIds = selectedCards.map((c) => c.id);
       if (bc.phase === 'taking' && isBcTakingParticipant) soloBaiChu.pileOnCards(0, cardIds);
-      else if (isBcMyActiveAttack) soloBaiChu.attackCards(0, cardIds);
+      else if (isBcMyActiveAttack || isBcMyAllyApproved) soloBaiChu.attackCards(0, cardIds);
       setSelectedIds(new Set());
       return;
     }
@@ -859,7 +921,11 @@ export function SoloDemoTable({
       teamBadge:
         rankPos !== -1
           ? { label: `Về #${rankPos + 1}`, tone: 'done' as const }
-          : { label: tone === 'ally' ? 'Đồng đội' : 'Đối thủ', tone },
+          : bc && !bc.isOneVsOne && bc.finishOrder.length > 0
+            ? { label: 'Độc lập', tone: 'enemy' as const }
+            : bc?.isOneVsOne
+              ? { label: 'Đối thủ', tone: 'enemy' as const }
+              : { label: tone === 'ally' ? 'Đồng đội' : 'Đối thủ', tone },
     };
   };
 
@@ -991,6 +1057,7 @@ export function SoloDemoTable({
                   onChooseDirection={(dir) => soloBaiChu.chooseDirection(dir)}
                   onCedeToTeammate={() => soloBaiChu.cedeToTeammate()}
                   onTeammateChoice={(choice) => soloBaiChu.teammateChoice(choice)}
+                  onAllyRespond={(accept) => soloBaiChu.respondAllyFeed(accept)}
                 />
               ) : (
                 <TableCenter
@@ -1137,7 +1204,7 @@ export function SoloDemoTable({
               onClick={handleHint}
               disabled={
                 mode === 'baichu'
-                  ? !(isBcMyActiveAttack || isBcDefender || isBcTakingParticipant)
+                  ? !(isBcMyActiveAttack || isBcMyAllyApproved || isBcDefender || isBcTakingParticipant)
                   : !isPlayerTurn
               }
               aria-label="Gợi ý"
@@ -1208,6 +1275,51 @@ export function SoloDemoTable({
                       <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                       <span>
                         {selectedCards.length > 1 ? `Tấn công (${selectedCards.length})` : 'Tấn công'}
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                {isBcMyAllyCanAsk && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => soloBaiChu.doneAttack(0)}
+                      className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Kết thúc đợt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => soloBaiChu.askAllyFeed(0)}
+                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                    >
+                      <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                      <span>Hỏi tấn đồng đội</span>
+                    </button>
+                  </>
+                )}
+
+                {isBcMyAllyApproved && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => soloBaiChu.doneAttack(0)}
+                      className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-stone-400/45 bg-stone-800/90 px-3 py-2 text-xs font-bold text-stone-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Thôi · Kết thúc đợt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBottomPlay}
+                      disabled={!canPlaySelected}
+                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                    >
+                      <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                      <span>
+                        {selectedCards.length > 1 ? `Tấn đồng đội (${selectedCards.length})` : 'Tấn đồng đội'}
                       </span>
                     </button>
                   </>
