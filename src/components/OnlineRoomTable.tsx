@@ -634,15 +634,20 @@ export function OnlineRoomTable({
     const mgr = voiceRef.current;
     if (!mgr) return;
 
-    if (!mgr.isJoined()) {
-      const res = await mgr.joinVoice(socket);
+    if (!mgr.hasMic()) {
+      const res = await mgr.joinVoice(socket, user.id);
       if (!res.ok) {
         onNotify(res.error);
         return;
       }
       setVoiceJoined(true);
       setMicMuted(false);
-      onNotify('Đã bật Mic thoại WebRTC trong phòng.');
+      const st = mgr.getStatus();
+      onNotify(
+        st.provider.includes('cloudflare')
+          ? 'Đã bật Mic thoại HD (Cloudflare TURN).'
+          : 'Đã bật Mic thoại WebRTC trong phòng.'
+      );
       return;
     }
 
@@ -650,6 +655,25 @@ export function OnlineRoomTable({
     mgr.setMuted(nextMuted);
     setMicMuted(nextMuted);
   };
+
+  const hasOtherMicActive = useMemo(
+    () =>
+      room.seats.some(
+        (s) => s !== null && !s.isBot && s.playerId !== user.id && s.voiceJoined && !s.micMuted
+      ) ||
+      room.spectators.some(
+        (sp) => sp.playerId !== user.id && sp.voiceJoined && !sp.micMuted
+      ),
+    [room.seats, room.spectators, user.id]
+  );
+
+  useEffect(() => {
+    const mgr = voiceRef.current;
+    if (!mgr) return;
+    if (hasOtherMicActive && !mgr.isSessionActive()) {
+      void mgr.joinListenOnly(socket, user.id);
+    }
+  }, [hasOtherMicActive, socket, user.id]);
 
   const handleSortHand = () => {
     cardSfx.unlock();
@@ -1185,6 +1209,19 @@ export function OnlineRoomTable({
                 )}
               </p>
             </div>
+            {voiceStatus?.joined && voiceStatus.totalPeers > 0 && (
+              <span
+                className={`ml-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${
+                  voiceStatus.connectedPeers > 0
+                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                    : 'border-white/15 bg-white/10 text-stone-300'
+                }`}
+              >
+                {voiceStatus.connectedPeers > 0
+                  ? `${voiceStatus.hasMic ? 'HD' : 'Nghe'} · ${voiceStatus.connectedPeers} người`
+                  : 'Đang nối...'}
+              </span>
+            )}
             {voiceStatus?.audioBlocked && (
               <button
                 type="button"
