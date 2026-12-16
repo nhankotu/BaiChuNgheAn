@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { Socket } from 'socket.io-client';
 import type { GameMode, TableTheme } from './types/card';
-import type { ClientRoomState, RoomSummary, RoomTimeSettings, UserProfile } from './types/multiplayer';
+import type {
+  ClientRoomState,
+  RoomMatchSettings,
+  RoomSummary,
+  RoomTimeSettings,
+  UserProfile,
+} from './types/multiplayer';
 import { cardSfx } from './audio/cardSfx';
 import { clearSession, createSocket, loadSession, saveSession, verifyTokenApi } from './network/socketClient';
 import { AuthScreen } from './components/AuthScreen';
@@ -87,7 +93,8 @@ export function App() {
         setRoomState(nextRoom);
         setView((cur) => (cur === 'solo' ? cur : 'online-room'));
         // Sync updated score from server seat back into session user
-        const mySeat = nextRoom.seats[nextRoom.mySeatIndex];
+        const mySeat =
+          nextRoom.mySeatIndex >= 0 ? nextRoom.seats[nextRoom.mySeatIndex] : undefined;
         if (mySeat) {
           setUser((prev) => {
             if (!prev || prev.score === mySeat.score) return prev;
@@ -148,6 +155,7 @@ export function App() {
     mode: GameMode;
     password?: string;
     timeSettings?: RoomTimeSettings;
+    matchSettings?: RoomMatchSettings;
   }) => {
     const s = socketRef.current;
     if (!s) return;
@@ -156,12 +164,19 @@ export function App() {
     });
   };
 
-  const handleJoinRoom = (code: string, password?: string) => {
+  const handleJoinRoom = (code: string, password?: string, spectate?: boolean) => {
     const s = socketRef.current;
     if (!s) return;
-    s.emit('room:join', { code, password }, (res?: { ok?: boolean; error?: string }) => {
-      if (res && res.ok === false && res.error) notify(res.error);
-    });
+    s.emit(
+      'room:join',
+      { code, password, spectate },
+      (res?: { ok?: boolean; error?: string; autoSpectated?: boolean }) => {
+        if (res && res.ok === false && res.error) notify(res.error);
+        else if (res?.autoSpectated) {
+          notify('Bàn đang đấu hoặc đã đủ người — bạn đã vào chế độ Xem bàn!');
+        }
+      }
+    );
   };
 
   const handleLeaveRoom = () => {

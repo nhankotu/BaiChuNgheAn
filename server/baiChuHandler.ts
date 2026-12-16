@@ -2,10 +2,13 @@ import crypto from 'node:crypto';
 import type { Card, FxBurst, Suit } from '../src/types/card';
 import type {
   BaiChuActionKind,
+  BaiChuAllyFeedStage,
   BaiChuBout,
   BaiChuClientState,
   BaiChuDrawEntry,
   BaiChuPhase,
+  MatchChampionSummary,
+  RoomMatchSettings,
   RoomTimeSettings,
   WinnerSummary,
 } from '../src/types/multiplayer';
@@ -33,6 +36,7 @@ export interface BaiChuSeatLike {
   isBot: boolean;
   isReady: boolean;
   score: number;
+  matchPoints: number;
   cards: Card[];
 }
 
@@ -53,6 +57,8 @@ export interface ServerBaiChuState {
   cededFromSeatIndex: number | null;
   attackerSeatIndex: number | null;
   activeAttackerSeatIndex: number | null;
+  allyFeedSeatIndex: number | null;
+  allyFeedStage: BaiChuAllyFeedStage | null;
   passedToTeammateFrom: number | null;
   defenderSeatIndex: number | null;
   bouts: BaiChuBout[];
@@ -63,6 +69,7 @@ export interface ServerBaiChuState {
   discardCount: number;
   finishOrder: number[];
   teammateDecisionSeatIndex: number | null;
+  teammateDecisionAsked: boolean;
   pendingPostDecisionResume: (() => void) | null;
   resultType: 'team0' | 'team1' | 'draw' | null;
   lastActionType: BaiChuActionKind;
@@ -80,6 +87,10 @@ export interface BaiChuRoomContext {
   turnSeatIndex: number | null;
   turnEndsAt: number | null;
   timeSettings: RoomTimeSettings;
+  matchSettings: RoomMatchSettings;
+  matchRoundNumber: number;
+  matchTeamPoints: [number, number];
+  matchChampion: MatchChampionSummary | null;
   nocDeck: Card[];
   winner: WinnerSummary | null;
   lastBaiChuFirstSeatIndex: number | null;
@@ -126,6 +137,8 @@ export function buildBaiChuClientView(bc: ServerBaiChuState | null): BaiChuClien
     cededFromSeatIndex: bc.cededFromSeatIndex,
     attackerSeatIndex: bc.attackerSeatIndex,
     activeAttackerSeatIndex: bc.activeAttackerSeatIndex,
+    allyFeedSeatIndex: bc.allyFeedSeatIndex,
+    allyFeedStage: bc.allyFeedStage,
     passedToTeammateFrom: bc.passedToTeammateFrom,
     defenderSeatIndex: bc.defenderSeatIndex,
     bouts: bc.bouts,
@@ -151,13 +164,19 @@ function isSeatActive(room: BaiChuRoomContext, seatIndex: number): boolean {
   return !bc.finishOrder.includes(seatIndex);
 }
 
+function isFourPlayerTeamPhase(room: BaiChuRoomContext): boolean {
+  const bc = room.baiChu;
+  if (!bc || bc.isOneVsOne) return false;
+  return bc.activeSeatIndices.filter((idx) => isSeatActive(room, idx)).length === 4;
+}
+
 function nextActiveSeat(room: BaiChuRoomContext, fromIndex: number, dir: 1 | -1): number | null {
   const bc = room.baiChu;
   if (!bc) return null;
   if (bc.isOneVsOne) {
     return bc.activeSeatIndices.find((idx) => idx !== fromIndex && isSeatActive(room, idx)) ?? null;
   }
-  for (let step = 1; step <= 4; step++) {
+  for (let step = 1; step <= 3; step++) {
     const idx = (fromIndex + step * dir + 4) % 4;
     if (isSeatActive(room, idx)) return idx;
   }
@@ -232,8 +251,9 @@ function checkEndgameAfterFinish(
     return true;
   }
 
-  // If 1 player just finished for the first time -> ask teammate to play 1v2 or surrender (draw)
-  if (bc.finishOrder.length === 1 && bc.teammateDecisionSeatIndex === null) {
+  // If 1 player just finished for the first time -> ask teammate to play 3-player ring or surrender (draw)
+  if (bc.finishOrder.length === 1 && !bc.teammateDecisionAsked) {
+    bc.teammateDecisionAsked = true;
     bc.phase = 'teammate-decision';
     bc.teammateDecisionSeatIndex = firstMate;
     bc.pendingPostDecisionResume = resumeAfterDecision;
@@ -258,6 +278,8 @@ export function finishBaiChuGame(
   room.clearTimers();
 
   bc.phase = 'ended';
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
   bc.resultType = resultType;
   bc.teammateDecisionSeatIndex = null;
   bc.pendingPostDecisionResume = null;
@@ -267,34 +289,48 @@ export function finishBaiChuGame(
   const firstSeat = bc.finishOrder[0] ?? bc.leaderSeatIndex ?? 0;
   room.lastBaiChuFirstSeatIndex = firstSeat;
 
-  const stake = 20000;
-  const standings: { name: string; points: number; delta: number }[] = [];
+  let winTeam: 0 | 1 | null = null;
+  let winPoints = 0;
+  if (resultType !== 'draw') {
+    if (bc.isOneVsOne) {
+      winTeam = firstSeat === bc.activeSeatIndices[0] ? 0 : 1;
+      winPoints = 1;
+    } else {
+      winTeam = resultType === 'team0' ? 0 : 1;
+      const isSweep =
+        bc.finishOrder.length >= 2 &&
+        getTeamId(bc.finishOrder[0]) === winTeam &&
+        getTeamId(bc.finishOrder[1]) === winTeam;
+      winPoints = isSweep ? 2 : 1;
+    }
+    room.matchTeamPoints = [
+      winTeam === 0 ? room.matchTeamPoints[0] + winPoints : room.matchTeamPoints[0],
+      winTeam === 1 ? room.matchTeamPoints[1] + winPoints : room.matchTeamPoints[1],
+    ];
+  }
+
+  const standings: { name: string; points: number; delta: number; totalMatchPoints?: number }[] = [];
 
   for (const i of bc.activeSeatIndices) {
     const s = room.seats[i];
     if (!s) continue;
     let delta = 0;
     let won = false;
-    if (bc.isOneVsOne) {
-      if (resultType !== 'draw') {
+    if (resultType !== 'draw') {
+      if (bc.isOneVsOne) {
         won = i === firstSeat;
-        delta = won ? stake : -stake;
-      }
-    } else {
-      const team = getTeamId(i);
-      if (resultType === 'team0') {
-        delta = team === 0 ? stake : -stake;
-        won = team === 0;
-      } else if (resultType === 'team1') {
-        delta = team === 1 ? stake : -stake;
-        won = team === 1;
+        delta = won ? winPoints : 0;
+      } else {
+        won = getTeamId(i) === winTeam;
+        delta = won ? winPoints : 0;
       }
     }
-    if (delta !== 0) {
-      if (!s.isBot) s.score = authStore.updateUserScore(s.playerId, delta, won);
-      else s.score = Math.max(0, s.score + delta);
+    s.matchPoints += delta;
+    if (won) {
+      if (!s.isBot) s.score = authStore.updateUserScore(s.playerId, delta, true);
+      else s.score += delta;
     }
-    standings.push({ name: s.name, points: s.cards.length, delta });
+    standings.push({ name: s.name, points: s.cards.length, delta, totalMatchPoints: s.matchPoints });
   }
 
   const firstSeatObj = room.seats[firstSeat];
@@ -303,6 +339,7 @@ export function finishBaiChuGame(
     : resultType === 'team0'
       ? 'Đội Vàng (A–D)'
       : 'Đội Lam (B–C)';
+  const pointSuffix = winPoints > 0 ? ` (+${winPoints} điểm)` : ' (+0 điểm)';
   room.winner = {
     seatIndex: firstSeat,
     name: resultType === 'draw' ? 'Hai Đội Hòa Nhau' : winnerLabel,
@@ -310,17 +347,62 @@ export function finishBaiChuGame(
       resultType === 'draw'
         ? `Ván đấu hòa · ${firstSeatObj?.name ?? 'Người về nhất'} về đầu nhưng đồng đội đầu hàng/về cuối`
         : bc.isOneVsOne
-          ? `${winnerLabel} chiến thắng tuyệt đối 1vs1!`
-          : `${winnerLabel} chiến thắng! (${firstSeatObj?.name ?? ''} về nhất)`,
+          ? `${winnerLabel} thắng ván 1vs1${pointSuffix}!`
+          : winPoints === 2
+            ? `${winnerLabel} thắng tuyệt đối (Nhất + Nhì)${pointSuffix}!`
+            : `${winnerLabel} chiến thắng${pointSuffix}! (${firstSeatObj?.name ?? ''} về nhất)`,
     standings,
   };
 
-  room.setFx(
-    'win',
-    resultType === 'draw' ? 'HÒA VÁN!' : 'CHIẾN THẮNG!',
-    room.winner.reason
-  );
-  room.addSystemChat(room.winner.reason);
+  const target = room.matchSettings.targetPoints;
+  if (target !== null && resultType !== 'draw' && winTeam !== null) {
+    if (bc.isOneVsOne) {
+      const winnerSeat = room.seats[firstSeat];
+      if (winnerSeat && winnerSeat.matchPoints >= target) {
+        const playersBoard = bc.activeSeatIndices
+          .map((idx) => room.seats[idx])
+          .filter((s): s is BaiChuSeatLike => s !== null)
+          .sort((a, b) => b.matchPoints - a.matchPoints)
+          .map((s) => ({
+            label: s.name,
+            points: s.matchPoints,
+            isWinner: s.seatIndex === firstSeat,
+          }));
+        room.matchChampion = {
+          title: `${winnerSeat.name} Vô Địch!`,
+          subtitle: `Đạt ${winnerSeat.matchPoints}/${target} điểm sau ${room.matchRoundNumber} ván`,
+          targetPoints: target,
+          winnerSeatIndex: firstSeat,
+          finalBoard: playersBoard,
+        };
+      }
+    } else if (room.matchTeamPoints[winTeam] >= target) {
+      const champTitle = winTeam === 0 ? 'Đội Vàng (A–D) Vô Địch!' : 'Đội Lam (B–C) Vô Địch!';
+      const board = [
+        { label: 'Đội Vàng (A–D)', points: room.matchTeamPoints[0], isWinner: winTeam === 0 },
+        { label: 'Đội Lam (B–C)', points: room.matchTeamPoints[1], isWinner: winTeam === 1 },
+      ].sort((a, b) => b.points - a.points);
+      room.matchChampion = {
+        title: champTitle,
+        subtitle: `Đạt ${room.matchTeamPoints[winTeam]}/${target} điểm sau ${room.matchRoundNumber} ván`,
+        targetPoints: target,
+        winnerTeam: winTeam,
+        finalBoard: board,
+      };
+    }
+  }
+
+  if (room.matchChampion) {
+    room.setFx('win', 'VÔ ĐỊCH TRẬN!', `${room.matchChampion.title} · ${room.matchChampion.subtitle}`);
+    room.addSystemChat(`🏆 ${room.matchChampion.title} (${room.matchChampion.subtitle})`);
+  } else {
+    room.setFx(
+      'win',
+      resultType === 'draw' ? 'HÒA VÁN!' : 'CHIẾN THẮNG!',
+      room.winner.reason
+    );
+    room.addSystemChat(room.winner.reason);
+  }
 
   for (const s of room.seats) {
     if (s) s.isReady = s.playerId === room.hostId || s.isBot;
@@ -382,6 +464,8 @@ export function startBaiChuRound(room: BaiChuRoomContext) {
       cededFromSeatIndex: null,
       attackerSeatIndex: null,
       activeAttackerSeatIndex: null,
+      allyFeedSeatIndex: null,
+      allyFeedStage: null,
       passedToTeammateFrom: null,
       defenderSeatIndex: null,
       bouts: [],
@@ -392,6 +476,7 @@ export function startBaiChuRound(room: BaiChuRoomContext) {
       discardCount: 0,
       finishOrder: [],
       teammateDecisionSeatIndex: null,
+      teammateDecisionAsked: false,
       pendingPostDecisionResume: null,
       resultType: null,
       lastActionType: 'deal',
@@ -432,6 +517,8 @@ export function startBaiChuRound(room: BaiChuRoomContext) {
     cededFromSeatIndex: null,
     attackerSeatIndex: room.lastBaiChuFirstSeatIndex!,
     activeAttackerSeatIndex: room.lastBaiChuFirstSeatIndex!,
+    allyFeedSeatIndex: null,
+    allyFeedStage: null,
     passedToTeammateFrom: null,
     defenderSeatIndex: null,
     bouts: [],
@@ -442,6 +529,7 @@ export function startBaiChuRound(room: BaiChuRoomContext) {
     discardCount: 0,
     finishOrder: [],
     teammateDecisionSeatIndex: null,
+    teammateDecisionAsked: false,
     pendingPostDecisionResume: null,
     resultType: null,
     lastActionType: 'deal',
@@ -538,6 +626,8 @@ function revealTrumpFromExistingNoc(
   bc.pileOnCards = [];
   bc.attackersDone.clear();
   bc.pileOnDone.clear();
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
   bc.lastActionType = 'deal';
 
   const leaderName = room.seats[leaderSeatIndex]?.name ?? 'Người đi đầu';
@@ -668,6 +758,8 @@ export function handleBaiChuChooseDirection(
   bc.phase = 'playing';
   bc.attackerSeatIndex = seat.seatIndex;
   bc.activeAttackerSeatIndex = seat.seatIndex;
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
   bc.passedToTeammateFrom = null;
   bc.defenderSeatIndex = nextActiveSeat(room, seat.seatIndex, direction);
   bc.bouts = [];
@@ -689,7 +781,7 @@ export function handleBaiChuChooseDirection(
 function getActiveAttackers(room: BaiChuRoomContext): number[] {
   const bc = room.baiChu;
   if (!bc || bc.attackerSeatIndex === null) return [];
-  if (bc.isOneVsOne) {
+  if (!isFourPlayerTeamPhase(room)) {
     return isSeatActive(room, bc.attackerSeatIndex) && (room.seats[bc.attackerSeatIndex]?.cards.length ?? 0) > 0
       ? [bc.attackerSeatIndex]
       : [];
@@ -712,6 +804,9 @@ function getActiveBaiChuTurnSeat(room: BaiChuRoomContext): number | null {
   if (bc.phase === 'teammate-decision') return bc.teammateDecisionSeatIndex;
   if (bc.phase === 'playing') {
     if (bc.bouts.some((b) => !b.defense)) return bc.defenderSeatIndex;
+    if (bc.allyFeedSeatIndex !== null) {
+      return bc.allyFeedStage === 'asking' ? bc.defenderSeatIndex : bc.allyFeedSeatIndex;
+    }
     return bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex;
   }
   return null;
@@ -752,7 +847,7 @@ export function scheduleBaiChuTurnTimeout(room: BaiChuRoomContext) {
       return;
     }
     if (curBc.phase === 'teammate-decision') {
-      room.addSystemChat(`${seat.name} hết giờ — tự động chọn Đánh tiếp 1vs2.`);
+      room.addSystemChat(`${seat.name} hết giờ — tự động chọn Đánh tiếp vòng 3 người.`);
       handleBaiChuTeammateChoice(room, seat.playerId, 'continue');
       return;
     }
@@ -771,7 +866,16 @@ export function scheduleBaiChuTurnTimeout(room: BaiChuRoomContext) {
         }
       }
       if (curBc.bouts.length > 0 && curBc.bouts.every((b) => b.defense !== null)) {
-        room.addSystemChat(`${seat.name} hết giờ tấn thêm — tự động thôi tấn.`);
+        if (curBc.allyFeedSeatIndex !== null && curBc.allyFeedStage === 'asking' && curBc.defenderSeatIndex === activeSeatIdx) {
+          room.addSystemChat(`${seat.name} hết giờ trả lời — tự động từ chối tấn đồng đội.`);
+          handleBaiChuAllyRespond(room, seat.playerId, false);
+          return;
+        }
+        room.addSystemChat(
+          curBc.allyFeedSeatIndex === activeSeatIdx
+            ? `${seat.name} hết giờ — tự động kết thúc đợt.`
+            : `${seat.name} hết giờ tấn thêm — tự động kết thúc lượt.`
+        );
         handleBaiChuDoneAttack(room, seat.playerId);
       }
     }
@@ -787,16 +891,21 @@ function resolveDefenseSuccess(room: BaiChuRoomContext) {
   bc.pileOnCards = [];
   bc.attackersDone.clear();
   bc.pileOnDone.clear();
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
 
-  // Refill all active seats up to 8 (attacker -> coAttacker -> defender -> defenderMate)
-  const order = bc.isOneVsOne
-    ? [bc.attackerSeatIndex, bc.defenderSeatIndex]
-    : [
+  // Refill all active seats up to 8 (4p: attackers before defenders; 3p/1v1: ring order)
+  const dir = bc.direction!;
+  const order = isFourPlayerTeamPhase(room)
+    ? [
         bc.attackerSeatIndex,
         getTeammateSeat(bc.attackerSeatIndex),
         bc.defenderSeatIndex,
         getTeammateSeat(bc.defenderSeatIndex),
-      ];
+      ]
+    : [0, 1, 2, 3]
+        .map((s) => (bc.attackerSeatIndex! + s * dir + 4) % 4)
+        .filter((idx) => bc.activeSeatIndices.includes(idx) && isSeatActive(room, idx));
   let totalDrawn = 0;
   let maxDrawn = 0;
   const refillSeats: number[] = [];
@@ -824,33 +933,28 @@ function resolveDefenseSuccess(room: BaiChuRoomContext) {
     const nextAttacker = isSeatActive(room, prevDef)
       ? prevDef
       : nextActiveSeat(room, prevDef, bc.direction!);
-    if (nextAttacker === null) {
-      finishBaiChuGame(room, 'draw');
+    const nextDefender =
+      nextAttacker !== null ? nextActiveSeat(room, nextAttacker, bc.direction!) : null;
+    if (nextAttacker === null || nextDefender === null) {
+      const first = bc.finishOrder[0] ?? nextAttacker ?? 0;
+      finishBaiChuGame(
+        room,
+        bc.isOneVsOne
+          ? first === bc.activeSeatIndices[0]
+            ? 'team0'
+            : 'team1'
+          : getTeamId(first) === 0
+            ? 'team0'
+            : 'team1'
+      );
       return;
     }
-    const nextDef = nextActiveSeat(room, nextAttacker, bc.direction!);
-    if (bc.isOneVsOne) {
-      if (nextDef === null) {
-        finishBaiChuGame(room, nextAttacker === bc.activeSeatIndices[0] ? 'team0' : 'team1');
-        return;
-      }
-      bc.defenderSeatIndex = nextDef;
-    } else if (nextDef === null || getTeamId(nextDef) === getTeamId(nextAttacker)) {
-      // Find active opponent
-      const opp = [1, 2, 3]
-        .map((s) => (nextAttacker + s * bc.direction! + 4) % 4)
-        .find((idx) => isSeatActive(room, idx) && getTeamId(idx) !== getTeamId(nextAttacker));
-      if (opp === undefined) {
-        finishBaiChuGame(room, getTeamId(nextAttacker) === 0 ? 'team0' : 'team1');
-        return;
-      }
-      bc.defenderSeatIndex = opp;
-    } else {
-      bc.defenderSeatIndex = nextDef;
-    }
+    bc.defenderSeatIndex = nextDefender;
     bc.phase = 'playing';
     bc.attackerSeatIndex = nextAttacker;
     bc.activeAttackerSeatIndex = nextAttacker;
+    bc.allyFeedSeatIndex = null;
+    bc.allyFeedStage = null;
     bc.passedToTeammateFrom = null;
     room.turnSeatIndex = nextAttacker;
     scheduleBaiChuTurnTimeout(room);
@@ -887,13 +991,18 @@ function resolveTakingFinish(room: BaiChuRoomContext) {
   bc.pileOnCards = [];
   bc.attackersDone.clear();
   bc.pileOnDone.clear();
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
   bc.takingEndsAt = null;
 
   // Refill active non-takers up to 8
   const defMate = getTeammateSeat(defIdx);
-  const refillOrder = bc.isOneVsOne
-    ? [bc.attackerSeatIndex]
-    : [bc.attackerSeatIndex, getTeammateSeat(bc.attackerSeatIndex), defMate];
+  const dir = bc.direction!;
+  const refillOrder = isFourPlayerTeamPhase(room)
+    ? [bc.attackerSeatIndex, getTeammateSeat(bc.attackerSeatIndex), defMate]
+    : [0, 1, 2, 3]
+        .map((s) => (bc.attackerSeatIndex! + s * dir + 4) % 4)
+        .filter((idx) => idx !== defIdx && bc.activeSeatIndices.includes(idx) && isSeatActive(room, idx));
   let maxDrawn = 0;
   const refillSeats: number[] = [];
   for (const idx of refillOrder) {
@@ -912,56 +1021,31 @@ function resolveTakingFinish(room: BaiChuRoomContext) {
   recordFinishesIfEmpty(room, refillOrder);
 
   const advanceAfterTake = () => {
-    const dir = bc.direction!;
-    const attTeam = getTeamId(bc.attackerSeatIndex!);
-    if (bc.isOneVsOne) {
-      const targetOpp = isSeatActive(room, defIdx) ? defIdx : null;
-      const nextAttacker = isSeatActive(room, bc.attackerSeatIndex!) ? bc.attackerSeatIndex! : null;
-      if (targetOpp === null || nextAttacker === null) {
-        finishBaiChuGame(room, (nextAttacker ?? bc.activeSeatIndices[0]) === bc.activeSeatIndices[0] ? 'team0' : 'team1');
-        return;
-      }
-      bc.phase = 'playing';
-      bc.attackerSeatIndex = nextAttacker;
-      bc.activeAttackerSeatIndex = nextAttacker;
-      bc.passedToTeammateFrom = null;
-      bc.defenderSeatIndex = targetOpp;
-      room.turnSeatIndex = nextAttacker;
-      scheduleBaiChuTurnTimeout(room);
-      room.broadcastRoom();
-      scheduleBaiChuBotIfNeeded(room);
-      return;
-    }
-    // Attacking team keeps attacking the OTHER opponent (defMate if active, else defIdx)
-    const targetOpp = isSeatActive(room, defMate)
-      ? defMate
-      : isSeatActive(room, defIdx)
-        ? defIdx
-        : null;
-
-    if (targetOpp === null) {
-      finishBaiChuGame(room, attTeam === 0 ? 'team0' : 'team1');
-      return;
-    }
-
-    // Prefer co-attacker (partner) to lead next attack, or fallback to any active attacker
-    const coAttacker = getTeammateSeat(bc.attackerSeatIndex!);
-    const nextAttacker = isSeatActive(room, coAttacker)
-      ? coAttacker
-      : isSeatActive(room, bc.attackerSeatIndex!)
-        ? bc.attackerSeatIndex!
-        : nextActiveSeat(room, targetOpp, dir);
-
-    if (nextAttacker === null) {
-      finishBaiChuGame(room, 'draw');
+    const nextAttacker = nextActiveSeat(room, defIdx, bc.direction!);
+    const nextDefender =
+      nextAttacker !== null ? nextActiveSeat(room, nextAttacker, bc.direction!) : null;
+    if (nextAttacker === null || nextDefender === null) {
+      const first = bc.finishOrder[0] ?? nextAttacker ?? 0;
+      finishBaiChuGame(
+        room,
+        bc.isOneVsOne
+          ? first === bc.activeSeatIndices[0]
+            ? 'team0'
+            : 'team1'
+          : getTeamId(first) === 0
+            ? 'team0'
+            : 'team1'
+      );
       return;
     }
 
     bc.phase = 'playing';
     bc.attackerSeatIndex = nextAttacker;
     bc.activeAttackerSeatIndex = nextAttacker;
+    bc.allyFeedSeatIndex = null;
+    bc.allyFeedStage = null;
     bc.passedToTeammateFrom = null;
-    bc.defenderSeatIndex = targetOpp;
+    bc.defenderSeatIndex = nextDefender;
     room.turnSeatIndex = nextAttacker;
     scheduleBaiChuTurnTimeout(room);
     room.broadcastRoom();
@@ -986,16 +1070,33 @@ export function handleBaiChuAttack(
     return { ok: false, error: 'Bạn không tham gia lượt này.' };
   }
 
-  const isAllowedAttacker = bc.isOneVsOne
-    ? seat.seatIndex === bc.attackerSeatIndex
-    : getTeamId(seat.seatIndex) === getTeamId(bc.attackerSeatIndex);
-  if (!isAllowedAttacker) {
-    return { ok: false, error: 'Chỉ phe đang tấn công mới được ra bài tấn.' };
+  const teamPhase = isFourPlayerTeamPhase(room);
+  const isAllyFeedMove =
+    teamPhase &&
+    bc.allyFeedSeatIndex !== null &&
+    bc.allyFeedStage === 'approved' &&
+    seat.seatIndex === bc.allyFeedSeatIndex;
+  const isAllowedAttacker = teamPhase
+    ? getTeamId(seat.seatIndex) === getTeamId(bc.attackerSeatIndex)
+    : seat.seatIndex === bc.attackerSeatIndex;
+  if (!isAllyFeedMove && (!isAllowedAttacker || bc.allyFeedSeatIndex !== null)) {
+    const waitMsg =
+      bc.allyFeedSeatIndex !== null
+        ? seat.seatIndex === bc.allyFeedSeatIndex && bc.allyFeedStage === 'can-ask'
+          ? 'Hãy bấm «Hỏi tấn đồng đội» và đợi đồng đội đồng ý trước khi chọn bài tấn.'
+          : bc.allyFeedStage === 'asking'
+            ? 'Đang chờ đồng đội trả lời Đồng ý hoặc Từ chối.'
+            : 'Đang chờ đồng đội của người đỡ chọn xả bài hoặc kết thúc đợt.'
+        : 'Chỉ phe đang tấn công mới được ra bài tấn.';
+    return {
+      ok: false,
+      error: waitMsg,
+    };
   }
   if (bc.bouts.some((b) => !b.defense)) {
     return { ok: false, error: 'Đợi đối thủ đỡ xong đợt hiện tại trước khi tấn tiếp.' };
   }
-  if (bc.activeAttackerSeatIndex !== null && seat.seatIndex !== bc.activeAttackerSeatIndex) {
+  if (!isAllyFeedMove && bc.activeAttackerSeatIndex !== null && seat.seatIndex !== bc.activeAttackerSeatIndex) {
     return { ok: false, error: 'Đang là lượt tấn của đồng đội — chờ đồng đội đánh hoặc chuyển lượt.' };
   }
 
@@ -1025,25 +1126,42 @@ export function handleBaiChuAttack(
       attack: card,
       defense: null,
       attackerSeatIndex: seat.seatIndex,
+      ...(isAllyFeedMove ? { isAllyFeed: true } : {}),
     });
   }
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
   bc.attackersDone.clear();
   bc.passedToTeammateFrom = null;
-  bc.attackerSeatIndex = seat.seatIndex;
-  bc.activeAttackerSeatIndex = seat.seatIndex;
+  if (isAllyFeedMove) {
+    bc.activeAttackerSeatIndex = getActiveAttackers(room)[0] ?? bc.attackerSeatIndex;
+    room.setFx(
+      'baichu',
+      'XẢ BÀI ĐỒNG ĐỘI!',
+      `${seat.name} tấn ${defSeat?.name ?? 'đồng đội'} · Mở lại lượt đối thủ!`
+    );
+    room.addSystemChat(
+      `${seat.name} tấn đồng đội ${defSeat?.name ?? ''} (${playedCards.length} lá xả bài) — lượt tấn đối thủ được mở lại!`
+    );
+  } else {
+    // Keep bc.attackerSeatIndex as round's ring anchor; only shift spotlight activeAttackerSeatIndex
+    bc.activeAttackerSeatIndex = seat.seatIndex;
+  }
   bc.lastActionType = 'attack';
   bc.lastTakerSeatIndex = null;
   bc.lastRefillSeats = [];
   room.turnSeatIndex = bc.defenderSeatIndex;
 
-  // Check if attacker just emptied hand when Nọc is empty
+  // Check if attacker (or ally feeder) just emptied hand when Nọc is empty
   if (room.nocDeck.length === 0 && seat.cards.length === 0) {
     recordFinishesIfEmpty(room, [seat.seatIndex]);
-    const mateIdx = bc.isOneVsOne ? -1 : getTeammateSeat(seat.seatIndex);
-    bc.activeAttackerSeatIndex =
-      mateIdx >= 0 && isSeatActive(room, mateIdx) && (room.seats[mateIdx]?.cards.length ?? 0) > 0
-        ? mateIdx
-        : null;
+    if (!isAllyFeedMove) {
+      const mateIdx = bc.isOneVsOne ? -1 : getTeammateSeat(seat.seatIndex);
+      bc.activeAttackerSeatIndex =
+        mateIdx >= 0 && isSeatActive(room, mateIdx) && (room.seats[mateIdx]?.cards.length ?? 0) > 0
+          ? mateIdx
+          : null;
+    }
     const resumeAfterFinish = () => {
       if (!room.baiChu) return;
       room.baiChu.phase = 'playing';
@@ -1066,8 +1184,8 @@ export function handleBaiChuPassAttack(
   playerId: string
 ): { ok: boolean; error?: string } {
   const bc = room.baiChu;
-  if (!bc || bc.phase !== 'playing' || bc.attackerSeatIndex === null || bc.isOneVsOne) {
-    return { ok: false, error: 'Không thể chuyển lượt tấn lúc này.' };
+  if (!bc || bc.phase !== 'playing' || bc.attackerSeatIndex === null || !isFourPlayerTeamPhase(room)) {
+    return { ok: false, error: 'Đang đấu theo vòng đơn — không thể chuyển lượt cho đồng đội.' };
   }
   const seat = room.seats.find((s) => s?.playerId === playerId);
   if (!seat || bc.activeAttackerSeatIndex !== seat.seatIndex) {
@@ -1160,6 +1278,8 @@ export function handleBaiChuDefendMulti(
     bout.defense = card;
   }
   bc.attackersDone.clear();
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
   bc.lastActionType = 'defend';
   bc.lastTakerSeatIndex = null;
   bc.lastRefillSeats = [];
@@ -1222,13 +1342,29 @@ export function handleBaiChuDoneAttack(
     return { ok: false, error: 'Không thể kết thúc tấn lúc này.' };
   }
   const seat = room.seats.find((s) => s?.playerId === playerId);
+  if (seat && bc.allyFeedSeatIndex !== null && seat.seatIndex === bc.allyFeedSeatIndex) {
+    if (bc.allyFeedStage === 'asking') {
+      return { ok: false, error: 'Đang chờ đồng đội trả lời Đồng ý hoặc Từ chối.' };
+    }
+    if (bc.bouts.some((b) => !b.defense)) {
+      return { ok: false, error: 'Đang chờ đồng đội đỡ xong.' };
+    }
+    if (bc.allyFeedStage === 'approved') {
+      room.addSystemChat(`${seat.name} đổi ý không tấn đồng đội — kết thúc đợt.`);
+    }
+    bc.allyFeedSeatIndex = null;
+    bc.allyFeedStage = null;
+    resolveDefenseSuccess(room);
+    return { ok: true };
+  }
+  const teamPhase = isFourPlayerTeamPhase(room);
   const isAllowed = seat
-    ? bc.isOneVsOne
-      ? seat.seatIndex === bc.attackerSeatIndex
-      : getTeamId(seat.seatIndex) === getTeamId(bc.attackerSeatIndex)
+    ? teamPhase
+      ? getTeamId(seat.seatIndex) === getTeamId(bc.attackerSeatIndex)
+      : seat.seatIndex === bc.attackerSeatIndex
     : false;
-  if (!seat || !isAllowed) {
-    return { ok: false, error: 'Chỉ phe tấn công mới bấm Thôi tấn.' };
+  if (!seat || !isAllowed || bc.allyFeedSeatIndex !== null) {
+    return { ok: false, error: 'Chỉ phe tấn công mới bấm Kết thúc lượt.' };
   }
   if (bc.activeAttackerSeatIndex !== null && seat.seatIndex !== bc.activeAttackerSeatIndex) {
     return { ok: false, error: 'Đang là lượt của đồng đội.' };
@@ -1242,10 +1378,37 @@ export function handleBaiChuDoneAttack(
 
   bc.attackersDone.add(seat.seatIndex);
   const activeAttackers = getActiveAttackers(room);
-  const remainingMate = bc.isOneVsOne
+  const remainingMate = !teamPhase
     ? undefined
     : activeAttackers.find((idx) => !bc.attackersDone.has(idx));
   if (remainingMate === undefined) {
+    const defIdx = bc.defenderSeatIndex;
+    const defCardsLen = defIdx !== null ? room.seats[defIdx]?.cards.length ?? 0 : 0;
+    const defMate = teamPhase && defIdx !== null ? getTeammateSeat(defIdx) : -1;
+    const tableRanks = getTableRankSet(bc.bouts, bc.pileOnCards);
+    const canAllyFeed =
+      teamPhase &&
+      defIdx !== null &&
+      defCardsLen > 0 &&
+      defMate >= 0 &&
+      isSeatActive(room, defMate) &&
+      (room.seats[defMate]?.cards ?? []).some((c) => tableRanks.has(c.rank));
+
+    if (canAllyFeed) {
+      bc.allyFeedSeatIndex = defMate;
+      bc.allyFeedStage = 'can-ask';
+      bc.activeAttackerSeatIndex = null;
+      bc.passedToTeammateFrom = null;
+      room.turnSeatIndex = defMate;
+      room.addSystemChat(
+        `${room.seats[defMate]?.name ?? 'Đồng đội'} có bài trùng cấp — có thể bấm «Hỏi tấn đồng đội» hoặc «Kết thúc đợt».`
+      );
+      scheduleBaiChuTurnTimeout(room);
+      room.broadcastRoom();
+      scheduleBaiChuBotIfNeeded(room);
+      return { ok: true };
+    }
+
     resolveDefenseSuccess(room);
     return { ok: true };
   }
@@ -1253,6 +1416,85 @@ export function handleBaiChuDoneAttack(
   bc.activeAttackerSeatIndex = remainingMate;
   bc.passedToTeammateFrom = seat.seatIndex;
   room.turnSeatIndex = remainingMate;
+  scheduleBaiChuTurnTimeout(room);
+  room.broadcastRoom();
+  scheduleBaiChuBotIfNeeded(room);
+  return { ok: true };
+}
+
+export function handleBaiChuAllyAsk(
+  room: BaiChuRoomContext,
+  playerId: string
+): { ok: boolean; error?: string } {
+  const bc = room.baiChu;
+  if (
+    !bc ||
+    bc.phase !== 'playing' ||
+    !isFourPlayerTeamPhase(room) ||
+    bc.defenderSeatIndex === null ||
+    bc.allyFeedSeatIndex === null ||
+    bc.allyFeedStage !== 'can-ask'
+  ) {
+    return { ok: false, error: 'Hiện không ở bước hỏi tấn đồng đội.' };
+  }
+  if (bc.bouts.some((b) => !b.defense)) {
+    return { ok: false, error: 'Đang chờ đỡ xong các lá trên bàn.' };
+  }
+  const seat = room.seats.find((s) => s?.playerId === playerId);
+  if (!seat || seat.seatIndex !== bc.allyFeedSeatIndex) {
+    return { ok: false, error: 'Chỉ đồng đội của người vừa đỡ mới được hỏi tấn.' };
+  }
+  const defCardsLen = room.seats[bc.defenderSeatIndex]?.cards.length ?? 0;
+  const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+  if (defCardsLen === 0 || !seat.cards.some((c) => ranks.has(c.rank))) {
+    return { ok: false, error: 'Bạn không còn bài trùng cấp trên bàn hoặc đồng đội đã hết bài.' };
+  }
+
+  bc.allyFeedStage = 'asking';
+  room.turnSeatIndex = bc.defenderSeatIndex;
+  const defName = room.seats[bc.defenderSeatIndex]?.name ?? 'Đồng đội';
+  room.setFx('baichu', 'HỎI TẤN ĐỒNG ĐỘI', `${seat.name} hỏi ${defName}: "Tôi muốn tấn bạn!"`);
+  room.addSystemChat(`${seat.name} hỏi ${defName}: «Tôi muốn tấn bạn để xả bài!»`);
+  scheduleBaiChuTurnTimeout(room);
+  room.broadcastRoom();
+  scheduleBaiChuBotIfNeeded(room);
+  return { ok: true };
+}
+
+export function handleBaiChuAllyRespond(
+  room: BaiChuRoomContext,
+  playerId: string,
+  accept: boolean
+): { ok: boolean; error?: string } {
+  const bc = room.baiChu;
+  if (
+    !bc ||
+    bc.phase !== 'playing' ||
+    bc.defenderSeatIndex === null ||
+    bc.allyFeedSeatIndex === null ||
+    bc.allyFeedStage !== 'asking'
+  ) {
+    return { ok: false, error: 'Không có lời hỏi tấn đồng đội nào đang chờ.' };
+  }
+  const seat = room.seats.find((s) => s?.playerId === playerId);
+  if (!seat || seat.seatIndex !== bc.defenderSeatIndex) {
+    return { ok: false, error: 'Chỉ người vừa đỡ mới có quyền Đồng ý hoặc Từ chối.' };
+  }
+
+  if (!accept) {
+    room.setFx('baichu', 'TỪ CHỐI', `${seat.name} từ chối tấn đồng đội · Kết thúc đợt`);
+    room.addSystemChat(`${seat.name} từ chối lời đề nghị tấn đồng đội — kết thúc đợt an toàn.`);
+    resolveDefenseSuccess(room);
+    return { ok: true };
+  }
+
+  bc.allyFeedStage = 'approved';
+  room.turnSeatIndex = bc.allyFeedSeatIndex;
+  const allyName = room.seats[bc.allyFeedSeatIndex]?.name ?? 'Đồng đội';
+  room.setFx('baichu', 'ĐỒNG Ý!', `${seat.name} cho phép ${allyName} tấn xả bài!`);
+  room.addSystemChat(
+    `${seat.name} đồng ý! ${allyName} có thể chọn bài tấn đồng đội hoặc đổi ý bấm Kết thúc đợt.`
+  );
   scheduleBaiChuTurnTimeout(room);
   room.broadcastRoom();
   scheduleBaiChuBotIfNeeded(room);
@@ -1305,6 +1547,8 @@ export function handleBaiChuTake(
   room.turnEndsAt = null;
 
   bc.phase = 'taking';
+  bc.allyFeedSeatIndex = null;
+  bc.allyFeedStage = null;
   bc.pileOnDone.clear();
   bc.lastActionType = 'pile-on';
   const pileLimitSec = room.timeSettings.pileOnTimeLimitSec;
@@ -1437,7 +1681,7 @@ export function handleBaiChuTeammateChoice(
   const resume = bc.pendingPostDecisionResume;
   bc.teammateDecisionSeatIndex = null;
   bc.pendingPostDecisionResume = null;
-  room.addSystemChat(`${seat.name} chọn đánh tiếp 1 vs 2!`);
+  room.addSystemChat(`${seat.name} chọn đánh tiếp vòng 3 người!`);
   if (resume) {
     resume();
   } else {
@@ -1502,7 +1746,7 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
     const seat = room.seats[pendingBot]!;
     room.botTimer = setTimeout(() => {
       if (room.phase !== 'playing' || room.baiChu?.phase !== 'taking') return;
-      const isMate = !bc.isOneVsOne && getTeammateSeat(bc.defenderSeatIndex!) === seat.seatIndex;
+      const isMate = isFourPlayerTeamPhase(room) && getTeammateSeat(bc.defenderSeatIndex!) === seat.seatIndex;
       const wave = pickBotBaiChuPileOnWave(
         seat.cards,
         bc.bouts,
@@ -1539,6 +1783,102 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
           handleBaiChuTake(room, defSeat.playerId);
         }
       }, 380 + refillWait);
+      return;
+    }
+
+    // Check ally feed 3-step opportunity (can-ask -> asking -> approved)
+    if (!bc.isOneVsOne && bc.allyFeedSeatIndex !== null) {
+      const feedIdx = bc.allyFeedSeatIndex;
+      const feedSeat = room.seats[feedIdx];
+      const defIdx = bc.defenderSeatIndex!;
+      const defSeat = room.seats[defIdx];
+
+      if (bc.allyFeedStage === 'asking') {
+        if (!defSeat || !defSeat.isBot) return;
+        room.botTimer = setTimeout(() => {
+          if (
+            room.phase !== 'playing' ||
+            room.baiChu?.phase !== 'playing' ||
+            room.baiChu.allyFeedSeatIndex !== feedIdx ||
+            room.baiChu.allyFeedStage !== 'asking'
+          ) {
+            return;
+          }
+          const allyNearlyOut = room.nocDeck.length === 0 && (feedSeat?.cards.length ?? 9) <= 2;
+          const defStrong =
+            defSeat.cards.length >= 2 &&
+            defSeat.cards.some((c) => c.suit === bc.trumpSuit || c.rank >= 11);
+          handleBaiChuAllyRespond(room, defSeat.playerId, allyNearlyOut || defStrong);
+        }, 550 + refillWait);
+        return;
+      }
+
+      if (bc.allyFeedStage === 'can-ask') {
+        if (!feedSeat || !feedSeat.isBot) return;
+        room.botTimer = setTimeout(() => {
+          if (
+            room.phase !== 'playing' ||
+            room.baiChu?.phase !== 'playing' ||
+            room.baiChu.allyFeedSeatIndex !== feedIdx ||
+            room.baiChu.allyFeedStage !== 'can-ask'
+          ) {
+            return;
+          }
+          const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+          const defCardsLen = defSeat?.cards.length ?? 0;
+          const canWinNow =
+            room.nocDeck.length === 0 &&
+            defCardsLen > 0 &&
+            feedSeat.cards.some((c) => ranks.has(c.rank) && feedSeat.cards.length <= 2);
+          const safeDump =
+            room.nocDeck.length === 0 && defCardsLen >= 2
+              ? feedSeat.cards.find(
+                  (c) => ranks.has(c.rank) && c.suit !== bc.trumpSuit && c.rank <= 11
+                )
+              : undefined;
+          if (canWinNow || safeDump) {
+            handleBaiChuAllyAsk(room, feedSeat.playerId);
+          } else {
+            handleBaiChuDoneAttack(room, feedSeat.playerId);
+          }
+        }, 600 + refillWait);
+        return;
+      }
+
+      if (bc.allyFeedStage === 'approved') {
+        if (!feedSeat || !feedSeat.isBot) return;
+        room.botTimer = setTimeout(() => {
+          if (
+            room.phase !== 'playing' ||
+            room.baiChu?.phase !== 'playing' ||
+            room.baiChu.allyFeedSeatIndex !== feedIdx ||
+            room.baiChu.allyFeedStage !== 'approved'
+          ) {
+            return;
+          }
+          const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+          const defCardsLen = defSeat?.cards.length ?? 0;
+          const canWinNow =
+            room.nocDeck.length === 0 &&
+            defCardsLen > 0 &&
+            feedSeat.cards.some((c) => ranks.has(c.rank) && feedSeat.cards.length <= 2);
+          const safeDump =
+            room.nocDeck.length === 0 && defCardsLen >= 2
+              ? feedSeat.cards.find(
+                  (c) => ranks.has(c.rank) && c.suit !== bc.trumpSuit && c.rank <= 11
+                )
+              : undefined;
+          const chosen = canWinNow
+            ? feedSeat.cards.find((c) => ranks.has(c.rank))
+            : safeDump;
+          if (chosen) {
+            handleBaiChuAttack(room, feedSeat.playerId, [chosen.id]);
+          } else {
+            handleBaiChuDoneAttack(room, feedSeat.playerId);
+          }
+        }, 550 + refillWait);
+        return;
+      }
       return;
     }
 

@@ -5,7 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { Server } from 'socket.io';
 import type { GameMode } from '../src/types/card';
-import type { RoomTimeSettings, UserProfile } from '../src/types/multiplayer';
+import type { RoomMatchSettings, RoomTimeSettings, UserProfile } from '../src/types/multiplayer';
 import { authStore } from './authStore';
 import { roomManager } from './roomManager';
 
@@ -49,6 +49,135 @@ app.get('/api/rooms', (_req, res) => {
   res.json({ rooms: roomManager.listRooms() });
 });
 
+interface IceConfigResponse {
+  iceServers: { urls: string | string[]; username?: string; credential?: string }[];
+  hasTurn: boolean;
+  provider: 'cloudflare' | 'metered' | 'manual' | 'stun-only';
+}
+
+const DEFAULT_STUN_SERVERS: IceConfigResponse['iceServers'] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
+let cachedIceConfig: { expiresAt: number; payload: IceConfigResponse } | null = null;
+
+async function resolveIceServers(): Promise<IceConfigResponse> {
+  const now = Date.now();
+  if (cachedIceConfig && now < cachedIceConfig.expiresAt) {
+    return cachedIceConfig.payload;
+  }
+
+  // 1. Cloudflare Realtime TURN (free 1TB/mo via CF_TURN_KEY_ID + CF_TURN_API_TOKEN)
+  const cfKeyId = process.env.CF_TURN_KEY_ID?.trim();
+  const cfToken = process.env.CF_TURN_API_TOKEN?.trim();
+  if (cfKeyId && cfToken) {
+    try {
+      const resp = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${cfKeyId}/credentials/generate-ice-servers`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ttl: 86400 }),
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          iceServers?: IceConfigResponse['iceServers'] | IceConfigResponse['iceServers'][number];
+        };
+        const rawList = Array.isArray(data.iceServers)
+          ? data.iceServers
+          : data.iceServers
+            ? [data.iceServers]
+            : [];
+        if (rawList.length > 0) {
+          const payload: IceConfigResponse = {
+            iceServers: [...DEFAULT_STUN_SERVERS, ...rawList],
+            hasTurn: true,
+            provider: 'cloudflare',
+          };
+          cachedIceConfig = { expiresAt: now + 5 * 60 * 1000, payload };
+          return payload;
+        }
+      }
+    } catch {
+      // Fallback safely to next provider / STUN
+    }
+  }
+
+  // 2. Metered.ca Free TURN dynamic credentials API (METERED_TURN_URL or METERED_APP_NAME + METERED_API_KEY)
+  const meteredUrlEnv = process.env.METERED_TURN_URL?.trim();
+  const meteredApp = process.env.METERED_APP_NAME?.trim();
+  const meteredKey = process.env.METERED_API_KEY?.trim();
+  const meteredEndpoint =
+    meteredUrlEnv ||
+    (meteredApp && meteredKey
+      ? `https://${meteredApp}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredKey)}`
+      : '');
+  if (meteredEndpoint) {
+    try {
+      const resp = await fetch(meteredEndpoint, { signal: AbortSignal.timeout(4500) });
+      if (resp.ok) {
+        const list = (await resp.json()) as IceConfigResponse['iceServers'];
+        if (Array.isArray(list) && list.length > 0) {
+          const hasTurnEntry = list.some((entry) => {
+            const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+            return urls.some((u) => typeof u === 'string' && /^turns?:/i.test(u));
+          });
+          const payload: IceConfigResponse = {
+            iceServers: [...DEFAULT_STUN_SERVERS, ...list],
+            hasTurn: hasTurnEntry,
+            provider: 'metered',
+          };
+          cachedIceConfig = { expiresAt: now + 5 * 60 * 1000, payload };
+          return payload;
+        }
+      }
+    } catch {
+      // Fallback safely
+    }
+  }
+
+  // 3. Static / Manual TURN env vars (TURN_URLS + TURN_USERNAME + TURN_CREDENTIAL)
+  const manualUrlsRaw = process.env.TURN_URLS?.trim();
+  const manualUser = process.env.TURN_USERNAME?.trim();
+  const manualCred = process.env.TURN_CREDENTIAL?.trim();
+  if (manualUrlsRaw && manualUser && manualCred) {
+    const urls = manualUrlsRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      const payload: IceConfigResponse = {
+        iceServers: [
+          ...DEFAULT_STUN_SERVERS,
+          { urls, username: manualUser, credential: manualCred },
+        ],
+        hasTurn: true,
+        provider: 'manual',
+      };
+      cachedIceConfig = { expiresAt: now + 5 * 60 * 1000, payload };
+      return payload;
+    }
+  }
+
+  return {
+    iceServers: DEFAULT_STUN_SERVERS,
+    hasTurn: false,
+    provider: 'stun-only',
+  };
+}
+
+app.get('/api/ice-servers', async (_req, res) => {
+  const cfg = await resolveIceServers();
+  res.json(cfg);
+});
+
 // Serve built production frontend if present
 const distDir = path.resolve(process.cwd(), 'dist');
 if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'))) {
@@ -78,9 +207,21 @@ roomManager.setBroadcasters(
         targetSocket.emit('room:state', roomManager.buildClientRoomView(room, seat.playerId));
       }
     }
+    for (const sp of room.spectators) {
+      if (!sp.socketId) continue;
+      const targetSocket = io.sockets.sockets.get(sp.socketId);
+      if (targetSocket) {
+        targetSocket.emit('room:state', roomManager.buildClientRoomView(room, sp.playerId));
+      }
+    }
   },
   () => {
     io.emit('rooms:list', roomManager.listRooms());
+  },
+  (socketIds) => {
+    for (const sid of socketIds) {
+      io.to(sid).emit('room:left');
+    }
   }
 );
 
@@ -119,6 +260,7 @@ io.on('connection', (socket) => {
         mode?: GameMode;
         password?: string;
         timeSettings?: Partial<RoomTimeSettings>;
+        matchSettings?: Partial<RoomMatchSettings>;
       },
       ack?: (res: { ok: boolean; error?: string; code?: string }) => void
     ) => {
@@ -136,8 +278,13 @@ io.on('connection', (socket) => {
   socket.on(
     'room:join',
     (
-      payload: { code: string; password?: string },
-      ack?: (res: { ok: boolean; error?: string }) => void
+      payload: { code: string; password?: string; spectate?: boolean },
+      ack?: (res: {
+        ok: boolean;
+        error?: string;
+        asSpectator?: boolean;
+        autoSpectated?: boolean;
+      }) => void
     ) => {
       const freshUser = authStore.verifyToken(user.token) ?? user;
       const result = roomManager.joinRoom(freshUser, socket.id, payload);
@@ -146,7 +293,11 @@ io.on('connection', (socket) => {
         return;
       }
       socket.emit('room:state', roomManager.buildClientRoomView(result.room, freshUser.id));
-      ack?.({ ok: true });
+      ack?.({
+        ok: true,
+        asSpectator: result.asSpectator,
+        autoSpectated: result.autoSpectated,
+      });
     }
   );
 
@@ -166,12 +317,40 @@ io.on('connection', (socket) => {
   socket.on(
     'room:set-settings',
     (
-      payload: { timeSettings?: Partial<RoomTimeSettings> },
+      payload: {
+        timeSettings?: Partial<RoomTimeSettings>;
+        matchSettings?: Partial<RoomMatchSettings>;
+      },
       ack?: (res: { ok: boolean; error?: string }) => void
     ) => {
+      if (payload?.timeSettings && payload?.matchSettings) {
+        const r1 = roomManager.setTimeSettings(user.id, payload.timeSettings);
+        if (!r1.ok) {
+          ack?.(r1);
+          return;
+        }
+        ack?.(roomManager.setMatchSettings(user.id, payload.matchSettings));
+        return;
+      }
+      if (payload?.matchSettings) {
+        ack?.(roomManager.setMatchSettings(user.id, payload.matchSettings));
+        return;
+      }
       ack?.(roomManager.setTimeSettings(user.id, payload?.timeSettings ?? {}));
     }
   );
+
+  socket.on('room:reset-match', (ack?: (res: { ok: boolean; error?: string }) => void) => {
+    ack?.(roomManager.resetMatchScores(user.id));
+  });
+
+  socket.on('room:sit-down', (ack?: (res: { ok: boolean; error?: string }) => void) => {
+    ack?.(roomManager.sitDownFromSpectator(user.id));
+  });
+
+  socket.on('room:to-spectator', (ack?: (res: { ok: boolean; error?: string }) => void) => {
+    ack?.(roomManager.stepDownToSpectator(user.id));
+  });
 
   socket.on('room:ready', (ack?: (res: { ok: boolean; error?: string }) => void) => {
     ack?.(roomManager.toggleReady(user.id));
@@ -299,6 +478,20 @@ io.on('connection', (socket) => {
     ack?.(roomManager.baiChuDoneAttack(user.id));
   });
 
+  socket.on('baichu:ally-ask', (ack?: (res: { ok: boolean; error?: string }) => void) => {
+    ack?.(roomManager.baiChuAllyAsk(user.id));
+  });
+
+  socket.on(
+    'baichu:ally-respond',
+    (
+      payload: { accept: boolean },
+      ack?: (res: { ok: boolean; error?: string }) => void
+    ) => {
+      ack?.(roomManager.baiChuAllyRespond(user.id, Boolean(payload?.accept)));
+    }
+  );
+
   socket.on('baichu:take', (ack?: (res: { ok: boolean; error?: string }) => void) => {
     ack?.(roomManager.baiChuTake(user.id));
   });
@@ -340,15 +533,15 @@ io.on('connection', (socket) => {
   socket.on('rtc:join-voice', () => {
     const room = roomManager.setVoiceState(user.id, { voiceJoined: true, micMuted: false });
     if (!room) return;
-    const peers = room.seats
-      .filter((s) => s && !s.isBot && s.voiceJoined && s.playerId !== user.id && s.socketId)
-      .map((s) => s!.playerId);
-
-    // Tell existing voice peers to initiate offers or tell joiner who is already in voice
+    const voiceParticipants = [
+      ...room.seats.filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isBot && s.voiceJoined && s.playerId !== user.id && s.socketId)),
+      ...room.spectators.filter((sp) => sp.voiceJoined && sp.playerId !== user.id && sp.socketId),
+    ];
+    const peers = voiceParticipants.map((p) => p.playerId);
     socket.emit('rtc:voice-peers', { peerIds: peers });
-    for (const s of room.seats) {
-      if (s && !s.isBot && s.voiceJoined && s.playerId !== user.id && s.socketId) {
-        io.to(s.socketId).emit('rtc:peer-joined', { peerId: user.id });
+    for (const p of voiceParticipants) {
+      if (p.socketId) {
+        io.to(p.socketId).emit('rtc:peer-joined', { peerId: user.id });
       }
     }
   });
@@ -356,9 +549,13 @@ io.on('connection', (socket) => {
   socket.on('rtc:leave-voice', () => {
     const room = roomManager.setVoiceState(user.id, { voiceJoined: false, isSpeaking: false });
     if (!room) return;
-    for (const s of room.seats) {
-      if (s && !s.isBot && s.playerId !== user.id && s.socketId) {
-        io.to(s.socketId).emit('rtc:peer-left', { peerId: user.id });
+    const voiceParticipants = [
+      ...room.seats.filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isBot && s.voiceJoined && s.playerId !== user.id && s.socketId)),
+      ...room.spectators.filter((sp) => sp.voiceJoined && sp.playerId !== user.id && sp.socketId),
+    ];
+    for (const p of voiceParticipants) {
+      if (p.socketId) {
+        io.to(p.socketId).emit('rtc:peer-left', { peerId: user.id });
       }
     }
   });
@@ -371,30 +568,35 @@ io.on('connection', (socket) => {
     roomManager.setVoiceState(user.id, { isSpeaking: Boolean(payload?.speaking) });
   });
 
+  const findRtcSocketId = (room: NonNullable<ReturnType<typeof roomManager.getRoomOfUser>>, peerId: string) =>
+    room.seats.find((s) => s?.playerId === peerId)?.socketId ??
+    room.spectators.find((sp) => sp.playerId === peerId)?.socketId ??
+    null;
+
   socket.on('rtc:offer', (payload: { targetPeerId: string; sdp: unknown }) => {
     const room = roomManager.getRoomOfUser(user.id);
     if (!room) return;
-    const target = room.seats.find((s) => s?.playerId === payload?.targetPeerId);
-    if (target?.socketId) {
-      io.to(target.socketId).emit('rtc:offer', { fromPeerId: user.id, sdp: payload.sdp });
+    const targetSocketId = findRtcSocketId(room, payload?.targetPeerId);
+    if (targetSocketId) {
+      io.to(targetSocketId).emit('rtc:offer', { fromPeerId: user.id, sdp: payload.sdp });
     }
   });
 
   socket.on('rtc:answer', (payload: { targetPeerId: string; sdp: unknown }) => {
     const room = roomManager.getRoomOfUser(user.id);
     if (!room) return;
-    const target = room.seats.find((s) => s?.playerId === payload?.targetPeerId);
-    if (target?.socketId) {
-      io.to(target.socketId).emit('rtc:answer', { fromPeerId: user.id, sdp: payload.sdp });
+    const targetSocketId = findRtcSocketId(room, payload?.targetPeerId);
+    if (targetSocketId) {
+      io.to(targetSocketId).emit('rtc:answer', { fromPeerId: user.id, sdp: payload.sdp });
     }
   });
 
   socket.on('rtc:ice', (payload: { targetPeerId: string; candidate: unknown }) => {
     const room = roomManager.getRoomOfUser(user.id);
     if (!room) return;
-    const target = room.seats.find((s) => s?.playerId === payload?.targetPeerId);
-    if (target?.socketId) {
-      io.to(target.socketId).emit('rtc:ice', { fromPeerId: user.id, candidate: payload.candidate });
+    const targetSocketId = findRtcSocketId(room, payload?.targetPeerId);
+    if (targetSocketId) {
+      io.to(targetSocketId).emit('rtc:ice', { fromPeerId: user.id, candidate: payload.candidate });
     }
   });
 

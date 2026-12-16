@@ -19,6 +19,29 @@ export interface RoomTimeSettings {
   pileOnTimeLimitSec: number | null;
 }
 
+export interface RoomMatchSettings {
+  targetPoints: number | null;
+  allowSpectatorReveal: boolean;
+}
+
+export const DEFAULT_MATCH_SETTINGS: RoomMatchSettings = {
+  targetPoints: 5,
+  allowSpectatorReveal: false,
+};
+
+export const TARGET_POINT_PRESETS: { value: number | null; label: string }[] = [
+  { value: 3, label: '3 điểm' },
+  { value: 5, label: '5 điểm' },
+  { value: 10, label: '10 điểm' },
+  { value: 20, label: '20 điểm' },
+  { value: null, label: '∞ Tự do' },
+];
+
+export function formatMatchTargetLabel(settings?: RoomMatchSettings | null): string {
+  if (!settings || settings.targetPoints === null) return '∞ Tự do';
+  return `Mốc ${settings.targetPoints}đ`;
+}
+
 export const DEFAULT_TIME_SETTINGS: RoomTimeSettings = {
   preset: 'unlimited',
   turnTimeLimitSec: null,
@@ -73,9 +96,31 @@ export interface RoomSummary {
   hostName: string;
   playerCount: number;
   maxPlayers: 4;
+  spectatorCount: number;
   phase: 'waiting' | 'playing' | 'ended';
   hasPassword: boolean;
   timeSettings: RoomTimeSettings;
+  matchSettings: RoomMatchSettings;
+}
+
+export interface ClientSpectatorView {
+  playerId: string;
+  name: string;
+  initials: string;
+  accent: string;
+  connected: boolean;
+  voiceJoined: boolean;
+  micMuted: boolean;
+  isSpeaking: boolean;
+}
+
+export interface MatchChampionSummary {
+  title: string;
+  subtitle: string;
+  targetPoints: number;
+  winnerTeam?: 0 | 1;
+  winnerSeatIndex?: number;
+  finalBoard: { label: string; points: number; isWinner: boolean }[];
 }
 
 export interface ClientSeatView {
@@ -92,6 +137,7 @@ export interface ClientSeatView {
   micMuted: boolean;
   isSpeaking: boolean;
   score: number;
+  matchPoints: number;
   cardCount: number;
   cards: Card[];
   passed: boolean;
@@ -114,7 +160,7 @@ export interface WinnerSummary {
   seatIndex: number;
   name: string;
   reason: string;
-  standings?: { name: string; points: number; delta: number }[];
+  standings?: { name: string; points: number; delta: number; totalMatchPoints?: number }[];
 }
 
 export interface BaiChuBout {
@@ -122,6 +168,7 @@ export interface BaiChuBout {
   attack: Card;
   defense: Card | null;
   attackerSeatIndex: number;
+  isAllyFeed?: boolean;
 }
 
 export interface BaiChuDrawEntry {
@@ -141,6 +188,8 @@ export type BaiChuPhase =
 
 export type BaiChuActionKind = 'deal' | 'draw' | 'attack' | 'defend' | 'take' | 'pile-on' | null;
 
+export type BaiChuAllyFeedStage = 'can-ask' | 'asking' | 'approved';
+
 export interface BaiChuClientState {
   phase: BaiChuPhase;
   isOneVsOne: boolean;
@@ -158,6 +207,8 @@ export interface BaiChuClientState {
   cededFromSeatIndex: number | null;
   attackerSeatIndex: number | null;
   activeAttackerSeatIndex: number | null;
+  allyFeedSeatIndex?: number | null;
+  allyFeedStage?: BaiChuAllyFeedStage | null;
   passedToTeammateFrom: number | null;
   defenderSeatIndex: number | null;
   bouts: BaiChuBout[];
@@ -183,10 +234,16 @@ export interface ClientRoomState {
   hostId: string;
   roundKey: number;
   mySeatIndex: number;
+  isSpectator: boolean;
   seats: (ClientSeatView | null)[];
+  spectators: ClientSpectatorView[];
   turnSeatIndex: number | null;
   turnEndsAt: number | null;
   timeSettings: RoomTimeSettings;
+  matchSettings: RoomMatchSettings;
+  matchRoundNumber: number;
+  matchTeamPoints: [number, number];
+  matchChampion: MatchChampionSummary | null;
   currentTrick: Card[];
   previousTrick: Card[];
   lastPlaySeatIndex: number | null;

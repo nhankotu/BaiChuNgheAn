@@ -3,20 +3,27 @@ import { motion } from 'motion/react';
 import {
   Bot,
   Clock,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
   Plus,
   RefreshCw,
   Sparkles,
+  Target,
   Trophy,
   Users,
 } from 'lucide-react';
 import type { GameMode } from '../types/card';
 import {
+  DEFAULT_MATCH_SETTINGS,
   DEFAULT_TIME_SETTINGS,
+  formatMatchTargetLabel,
   formatTimeSettingsLabel,
+  TARGET_POINT_PRESETS,
   TIME_PRESET_CONFIGS,
+  type RoomMatchSettings,
   type RoomSummary,
   type RoomTimeSettings,
   type UserProfile,
@@ -31,8 +38,9 @@ interface LobbyScreenProps {
     mode: GameMode;
     password?: string;
     timeSettings?: RoomTimeSettings;
+    matchSettings?: RoomMatchSettings;
   }) => void;
-  onJoinRoom: (code: string, password?: string) => void;
+  onJoinRoom: (code: string, password?: string, spectate?: boolean) => void;
   onRefreshRooms: () => void;
   onLogout: () => void;
   onOpenSoloDemo: () => void;
@@ -59,6 +67,7 @@ export function LobbyScreen({
   const [roomName, setRoomName] = useState(`Bàn của ${user.displayName}`);
   const [roomPassword, setRoomPassword] = useState('');
   const [timeSettings, setTimeSettings] = useState<RoomTimeSettings>(DEFAULT_TIME_SETTINGS);
+  const [matchSettings, setMatchSettings] = useState<RoomMatchSettings>(DEFAULT_MATCH_SETTINGS);
   const [joinCode, setJoinCode] = useState('');
   const [joinPassword, setJoinPassword] = useState('');
 
@@ -69,6 +78,7 @@ export function LobbyScreen({
       mode: selectedMode,
       password: roomPassword.trim() || undefined,
       timeSettings,
+      matchSettings,
     });
   };
 
@@ -102,7 +112,7 @@ export function LobbyScreen({
               />
             </div>
             <div className="flex items-center gap-3 text-[11px] font-semibold text-amber-300">
-              <span>{user.score.toLocaleString('vi-VN')} đ</span>
+              <span>{user.score.toLocaleString('vi-VN')} điểm</span>
               <span className="flex items-center gap-1 text-emerald-300">
                 <Trophy className="h-3 w-3" /> {user.wins} thắng
               </span>
@@ -260,6 +270,61 @@ export function LobbyScreen({
                   </div>
                 )}
               </div>
+
+              {/* Match Target Points + Spectator Privacy */}
+              <div className="rounded-2xl border border-white/10 bg-black/30 p-2.5">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-amber-200">
+                  <span className="flex items-center gap-1.5">
+                    <Target className="h-3.5 w-3.5 text-amber-300" />
+                    Mốc điểm thắng trận
+                  </span>
+                  <span className="text-[10px] font-semibold text-amber-300">
+                    {formatMatchTargetLabel(matchSettings)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {TARGET_POINT_PRESETS.map((p) => (
+                    <button
+                      key={String(p.value)}
+                      type="button"
+                      onClick={() => setMatchSettings((cur) => ({ ...cur, targetPoints: p.value }))}
+                      className={`interactive-btn min-h-[32px] rounded-xl border px-1 py-1 text-[10px] font-bold ${
+                        matchSettings.targetPoints === p.value
+                          ? 'border-amber-300/80 bg-amber-400/25 text-amber-200'
+                          : 'border-white/10 bg-white/5 text-stone-300'
+                      }`}
+                    >
+                      {p.label.replace(' điểm', 'đ')}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMatchSettings((cur) => ({
+                      ...cur,
+                      allowSpectatorReveal: !cur.allowSpectatorReveal,
+                    }))
+                  }
+                  className={`interactive-btn mt-2 flex w-full items-center justify-between rounded-xl border px-2.5 py-1.5 text-[10px] font-semibold ${
+                    matchSettings.allowSpectatorReveal
+                      ? 'border-sky-400/55 bg-sky-500/15 text-sky-200'
+                      : 'border-white/10 bg-white/5 text-stone-300'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    {matchSettings.allowSpectatorReveal ? (
+                      <Eye className="h-3.5 w-3.5 text-sky-300" />
+                    ) : (
+                      <EyeOff className="h-3.5 w-3.5 text-stone-400" />
+                    )}
+                    <span>Chế độ Xem bàn:</span>
+                  </span>
+                  <span className="font-bold">
+                    {matchSettings.allowSpectatorReveal ? 'Mở bài 4 nhà' : 'Úp bài kín (công bằng)'}
+                  </span>
+                </button>
+              </div>
             </div>
 
             <button
@@ -298,6 +363,19 @@ export function LobbyScreen({
                 className="interactive-btn min-h-[44px] rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-4 text-xs font-extrabold text-emerald-200 disabled:opacity-40"
               >
                 Vào Bàn
+              </button>
+              <button
+                type="button"
+                disabled={!connected || !joinCode.trim()}
+                onClick={() =>
+                  joinCode.trim() &&
+                  onJoinRoom(joinCode.trim().toUpperCase(), joinPassword.trim() || undefined, true)
+                }
+                title="Vào xem bàn này"
+                className="interactive-btn flex min-h-[44px] items-center gap-1 rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 text-xs font-extrabold text-sky-200 disabled:opacity-40"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Xem</span>
               </button>
             </div>
             <input
@@ -367,6 +445,16 @@ export function LobbyScreen({
                           <Clock className="h-2.5 w-2.5 text-amber-300" />
                           {formatTimeSettingsLabel(room.timeSettings)}
                         </span>
+                        <span className="flex items-center gap-1 rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                          <Target className="h-2.5 w-2.5" />
+                          {formatMatchTargetLabel(room.matchSettings)}
+                        </span>
+                        {room.spectatorCount > 0 && (
+                          <span className="flex items-center gap-1 rounded-md border border-sky-400/30 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                            <Eye className="h-2.5 w-2.5" />
+                            {room.spectatorCount}
+                          </span>
+                        )}
                         {room.hasPassword && <Lock className="h-3.5 w-3.5 text-amber-300" />}
                         {isPlaying && (
                           <span className="rounded-md bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
@@ -378,24 +466,44 @@ export function LobbyScreen({
                       <p className="text-[11px] text-stone-400">Chủ bàn: {room.hostName}</p>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2.5">
+                    <div className="flex shrink-0 items-center gap-2">
                       <div className="rounded-full border border-white/10 bg-black/45 px-2.5 py-1 text-xs font-bold text-amber-200">
                         {room.playerCount}/4
                       </div>
+                      {!isFull && !isPlaying && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (room.hasPassword) {
+                              const pw = window.prompt(`Nhập mật khẩu phòng ${room.code}:`);
+                              if (pw !== null) onJoinRoom(room.code, pw, false);
+                            } else {
+                              onJoinRoom(room.code, undefined, false);
+                            }
+                          }}
+                          className="interactive-btn min-h-[40px] rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-1.5 text-xs font-extrabold text-stone-950 shadow"
+                        >
+                          Vào bàn
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={isFull || isPlaying}
                         onClick={() => {
                           if (room.hasPassword) {
-                            const pw = window.prompt(`Nhập mật khẩu phòng ${room.code}:`);
-                            if (pw !== null) onJoinRoom(room.code, pw);
+                            const pw = window.prompt(`Nhập mật khẩu xem phòng ${room.code}:`);
+                            if (pw !== null) onJoinRoom(room.code, pw, true);
                           } else {
-                            onJoinRoom(room.code);
+                            onJoinRoom(room.code, undefined, true);
                           }
                         }}
-                        className="interactive-btn min-h-[40px] rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-1.5 text-xs font-extrabold text-stone-950 shadow disabled:opacity-35"
+                        className={`interactive-btn flex min-h-[40px] items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-extrabold ${
+                          isFull || isPlaying
+                            ? 'border-sky-300/60 bg-gradient-to-r from-sky-500/85 to-cyan-500/85 text-stone-950 shadow'
+                            : 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                        }`}
                       >
-                        {isFull ? 'Đầy' : isPlaying ? 'Đang đấu' : 'Vào bàn'}
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>{isFull || isPlaying ? 'Vào xem' : 'Xem'}</span>
                       </button>
                     </div>
                   </div>

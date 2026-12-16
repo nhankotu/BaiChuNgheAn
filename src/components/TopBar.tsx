@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Eye,
   Maximize2,
   MessageSquare,
   Mic,
@@ -20,6 +21,9 @@ export interface OnlineBarConfig {
   unreadChat: number;
   voiceJoined: boolean;
   micMuted: boolean;
+  isSpectator?: boolean;
+  spectatorCount?: number;
+  matchTargetLabel?: string;
   onLeaveRoom: () => void;
   onToggleChat: () => void;
   onCopyCode: () => void;
@@ -165,8 +169,22 @@ export function TopBar({
         </nav>
       ) : (
         <div className="hidden items-center gap-1.5 rounded-full border border-amber-300/20 bg-black/45 px-3 py-1 text-xs font-bold text-amber-100 backdrop-blur-md md:flex mland:hidden">
-          <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-          <span>{MODE_BADGE[mode]} · 4 Người Online</span>
+          {online?.isSpectator ? (
+            <Eye className="h-3.5 w-3.5 text-sky-300" />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+          )}
+          <span>
+            {MODE_BADGE[mode]}
+            {online?.matchTargetLabel ? ` · ${online.matchTargetLabel}` : ''}
+            {online?.isSpectator ? ' · Đang xem' : ''}
+          </span>
+          {(online?.spectatorCount ?? 0) > 0 && (
+            <span className="ml-1 flex items-center gap-0.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-200">
+              <Eye className="h-2.5 w-2.5" />
+              {online?.spectatorCount}
+            </span>
+          )}
         </div>
       )}
 

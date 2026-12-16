@@ -1,11 +1,28 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { Bot, Check, Clock, Copy, Link2, Play, Sparkles, Users } from 'lucide-react';
+import {
+  Bot,
+  Check,
+  Clock,
+  Copy,
+  Eye,
+  EyeOff,
+  Link2,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Target,
+  UserCheck,
+  Users,
+} from 'lucide-react';
 import type { GameMode } from '../types/card';
 import {
+  formatMatchTargetLabel,
   formatTimeSettingsLabel,
+  TARGET_POINT_PRESETS,
   TIME_PRESET_CONFIGS,
   type ClientRoomState,
+  type RoomMatchSettings,
   type RoomTimeSettings,
 } from '../types/multiplayer';
 
@@ -15,6 +32,10 @@ interface WaitingRoomOverlayProps {
   myReady: boolean;
   onSetMode: (mode: GameMode) => void;
   onSetTimeSettings: (settings: RoomTimeSettings) => void;
+  onSetMatchSettings: (settings: Partial<RoomMatchSettings>) => void;
+  onResetMatch: () => void;
+  onSitDown: () => void;
+  onStepDownToSpectator: () => void;
   onToggleReady: () => void;
   onAddBot: () => void;
   onStartGame: () => void;
@@ -33,6 +54,10 @@ export function WaitingRoomOverlay({
   myReady,
   onSetMode,
   onSetTimeSettings,
+  onSetMatchSettings,
+  onResetMatch,
+  onSitDown,
+  onStepDownToSpectator,
   onToggleReady,
   onAddBot,
   onStartGame,
@@ -41,6 +66,11 @@ export function WaitingRoomOverlay({
 
   const occupiedSeats = room.seats.filter((s) => s !== null);
   const occupiedCount = occupiedSeats.length;
+  const humanSeatedCount = occupiedSeats.filter((s) => s && !s.isBot).length;
+  const hasMatchPoints =
+    room.matchTeamPoints[0] > 0 ||
+    room.matchTeamPoints[1] > 0 ||
+    occupiedSeats.some((s) => (s?.matchPoints ?? 0) > 0);
   const unreadyHumans = occupiedSeats.filter(
     (s) => s && !s.isBot && s.playerId !== room.hostId && !s.isReady
   );
@@ -68,9 +98,14 @@ export function WaitingRoomOverlay({
       animate={{ opacity: 1, scale: 1, y: 0 }}
       className="relative z-20 mx-auto w-full max-w-md rounded-3xl border border-amber-300/40 bg-[#08120f]/90 p-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.68)] backdrop-blur-xl sm:p-5 mland:max-w-[460px] mland:rounded-2xl mland:p-2.5"
     >
-      <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-amber-200/90 mland:text-[11px]">
+      <div className="flex items-center justify-center gap-2 text-xs font-semibold text-amber-200/90 mland:text-[11px]">
         <Users className="h-3.5 w-3.5" />
         <span>Phòng chờ · {occupiedCount}/4 người chơi</span>
+        {room.spectators.length > 0 && (
+          <span className="flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+            <Eye className="h-3 w-3" /> {room.spectators.length} xem
+          </span>
+        )}
       </div>
 
       {/* Big Room Code + Share Buttons */}
@@ -156,9 +191,96 @@ export function WaitingRoomOverlay({
         )}
       </div>
 
-      {/* Host or Guest Action Row */}
-      <div className="mt-4 flex flex-wrap items-center justify-center gap-2 mland:mt-2">
-        {isHost ? (
+      {/* Match Target Points & Spectator Visibility */}
+      <div className="mt-2 rounded-2xl border border-white/10 bg-black/30 px-2.5 py-2 mland:mt-1 mland:py-1">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+          <span className="flex items-center gap-1 font-bold text-amber-200">
+            <Target className="h-3 w-3 text-amber-300" />
+            Mốc thắng:
+          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="font-bold text-amber-300">
+              {formatMatchTargetLabel(room.matchSettings)}
+            </span>
+            <span className="text-stone-500">·</span>
+            <span className="flex items-center gap-1 font-semibold text-sky-200">
+              {room.matchSettings?.allowSpectatorReveal ? (
+                <Eye className="h-3 w-3" />
+              ) : (
+                <EyeOff className="h-3 w-3 text-stone-400" />
+              )}
+              {room.matchSettings?.allowSpectatorReveal ? 'Xem mở bài' : 'Xem úp bài'}
+            </span>
+            {isHost && hasMatchPoints && (
+              <button
+                type="button"
+                onClick={onResetMatch}
+                className="ml-1 flex items-center gap-0.5 rounded-md border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-bold text-rose-200"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                Reset điểm
+              </button>
+            )}
+          </div>
+        </div>
+        {isHost && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {TARGET_POINT_PRESETS.map((p) => (
+              <button
+                key={String(p.value)}
+                type="button"
+                onClick={() => onSetMatchSettings({ targetPoints: p.value })}
+                className={`interactive-btn flex-1 min-h-[26px] rounded-lg border px-1 text-[9px] font-bold mland:min-h-[22px] ${
+                  room.matchSettings?.targetPoints === p.value
+                    ? 'border-amber-300/80 bg-amber-400/25 text-amber-200'
+                    : 'border-white/10 bg-white/5 text-stone-300'
+                }`}
+              >
+                {p.label.replace(' điểm', 'đ')}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() =>
+                onSetMatchSettings({
+                  allowSpectatorReveal: !room.matchSettings?.allowSpectatorReveal,
+                })
+              }
+              title="Bật/tắt quyền cho người xem nhìn bài 4 nhà"
+              className={`interactive-btn min-h-[26px] rounded-lg border px-2 text-[9px] font-bold mland:min-h-[22px] ${
+                room.matchSettings?.allowSpectatorReveal
+                  ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                  : 'border-white/10 bg-white/5 text-stone-300'
+              }`}
+            >
+              {room.matchSettings?.allowSpectatorReveal ? 'Mở bài xem' : 'Úp bài xem'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Host / Guest / Spectator Action Row */}
+      <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 mland:mt-2">
+        {room.isSpectator ? (
+          <div className="flex w-full flex-col items-center gap-1.5">
+            <div className="flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-[11px] font-bold text-sky-200">
+              <Eye className="h-3.5 w-3.5" />
+              <span>Bạn đang ở chế độ Xem bàn</span>
+            </div>
+            {occupiedCount < 4 ? (
+              <button
+                type="button"
+                onClick={onSitDown}
+                className="interactive-btn flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-5 py-2 text-xs font-extrabold uppercase tracking-wider text-stone-950 shadow-lg mland:min-h-[34px] mland:py-1"
+              >
+                <UserCheck className="h-4 w-4" />
+                <span>Ngồi vào bàn chơi ({4 - occupiedCount} ghế trống)</span>
+              </button>
+            ) : (
+              <p className="text-[11px] text-stone-300">Bàn đang đủ 4/4 ghế — bạn có thể xem &amp; chat tự do.</p>
+            )}
+          </div>
+        ) : isHost ? (
           <>
             {occupiedCount < 4 && (
               <button
@@ -196,6 +318,17 @@ export function WaitingRoomOverlay({
           </button>
         )}
       </div>
+
+      {!room.isSpectator && humanSeatedCount >= 2 && (
+        <button
+          type="button"
+          onClick={onStepDownToSpectator}
+          className="mt-2 inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[10px] font-semibold text-stone-300 hover:bg-white/10"
+        >
+          <Eye className="h-3 w-3 text-sky-300" />
+          <span>Nhường ghế · Chuyển sang Xem</span>
+        </button>
+      )}
 
       {isHost && !validSeatCount && (
         <p className="mt-2.5 text-[11px] text-amber-200/80 mland:mt-1 mland:text-[10px]">
