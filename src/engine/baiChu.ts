@@ -15,6 +15,83 @@ export function getTeammateSeat(seatIndex: number): number {
   return (seatIndex + 2) % 4;
 }
 
+export function isBaiChuFourPlayerTeamPhase(
+  isOneVsOne: boolean,
+  activeSeatIndices: number[],
+  finishOrder: number[]
+): boolean {
+  if (isOneVsOne) return false;
+  return activeSeatIndices.filter((idx) => !finishOrder.includes(idx)).length === 4;
+}
+
+/**
+ * Returns the ordered list of active seats eligible to attack in the current bout.
+ * In 4-player team phase, only the attacking team (primary attacker + teammate) may co-attack;
+ * defender's teammate can only join via ally-feed.
+ * In 3-player independent ring, any active non-defender seat (e.g., B and D attacking C) may co-attack.
+ */
+export function getBaiChuActiveAttackers(params: {
+  isOneVsOne: boolean;
+  activeSeatIndices: number[];
+  finishOrder: number[];
+  attackerSeatIndex: number | null;
+  defenderSeatIndex: number | null;
+  direction: 1 | -1 | null;
+  getCardCount: (seatIndex: number) => number;
+}): number[] {
+  const {
+    isOneVsOne,
+    activeSeatIndices,
+    finishOrder,
+    attackerSeatIndex,
+    defenderSeatIndex,
+    direction,
+    getCardCount,
+  } = params;
+  if (attackerSeatIndex === null || defenderSeatIndex === null) return [];
+
+  const activeSet = new Set(activeSeatIndices);
+  const finishSet = new Set(finishOrder);
+  const isEligible = (idx: number) =>
+    idx !== defenderSeatIndex &&
+    activeSet.has(idx) &&
+    !finishSet.has(idx) &&
+    getCardCount(idx) > 0;
+
+  if (isBaiChuFourPlayerTeamPhase(isOneVsOne, activeSeatIndices, finishOrder)) {
+    const team = getTeamId(attackerSeatIndex);
+    const seen = new Set<number>();
+    const res: number[] = [];
+    for (const idx of [attackerSeatIndex, getTeammateSeat(attackerSeatIndex)]) {
+      if (!seen.has(idx) && getTeamId(idx) === team && isEligible(idx)) {
+        seen.add(idx);
+        res.push(idx);
+      }
+    }
+    return res;
+  }
+
+  const dir = direction ?? 1;
+  const candidates = isOneVsOne
+    ? [attackerSeatIndex]
+    : [
+        attackerSeatIndex,
+        getTeammateSeat(attackerSeatIndex),
+        (attackerSeatIndex + dir + 4) % 4,
+        (attackerSeatIndex - dir + 4) % 4,
+      ];
+
+  const seen = new Set<number>();
+  const res: number[] = [];
+  for (const idx of candidates) {
+    if (!seen.has(idx) && isEligible(idx)) {
+      seen.add(idx);
+      res.push(idx);
+    }
+  }
+  return res;
+}
+
 export function getSuitLabelVi(suit: Suit): string {
   switch (suit) {
     case 'spades':

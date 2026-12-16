@@ -221,36 +221,38 @@ export function TopBar({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={onToggleMic}
-          title={
-            online
-              ? online.voiceJoined
-                ? online.micMuted
-                  ? 'Bật lại Mic'
-                  : 'Tắt tiếng Mic'
-                : 'Tham gia Mic thoại'
-              : micEnabled
-                ? 'Tắt Mic minh họa'
-                : 'Bật Mic minh họa'
-          }
-          aria-label="Mic thoại"
-          className={`interactive-btn flex h-9 items-center justify-center gap-1 rounded-full border px-2.5 shadow backdrop-blur-md sm:h-10 sm:px-3 mland:h-8 mland:w-8 mland:px-0 ${
-            micActive
-              ? 'border-emerald-400/65 bg-emerald-500/20 text-emerald-200'
-              : online?.voiceJoined && online.micMuted
-                ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
-                : 'border-white/15 bg-black/45 text-stone-300'
-          }`}
-        >
-          {micActive ? <Mic className="h-4 w-4 mland:h-3.5 mland:w-3.5" /> : <MicOff className="h-4 w-4 mland:h-3.5 mland:w-3.5" />}
-          {online && (
-            <span className="hidden text-[11px] font-bold sm:inline mland:hidden">
-              {online.voiceJoined ? (online.micMuted ? 'Đang tắt' : 'Đang bật') : 'Mic'}
-            </span>
-          )}
-        </button>
+        {!(online?.isSpectator) && (
+          <button
+            type="button"
+            onClick={onToggleMic}
+            title={
+              online
+                ? online.voiceJoined
+                  ? online.micMuted
+                    ? 'Bật lại Mic'
+                    : 'Tắt tiếng Mic'
+                  : 'Tham gia Mic thoại'
+                : micEnabled
+                  ? 'Tắt Mic minh họa'
+                  : 'Bật Mic minh họa'
+            }
+            aria-label="Mic thoại"
+            className={`interactive-btn flex h-9 items-center justify-center gap-1 rounded-full border px-2.5 shadow backdrop-blur-md sm:h-10 sm:px-3 mland:h-8 mland:w-8 mland:px-0 ${
+              micActive
+                ? 'border-emerald-400/65 bg-emerald-500/20 text-emerald-200'
+                : online?.voiceJoined && online.micMuted
+                  ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                  : 'border-white/15 bg-black/45 text-stone-300'
+            }`}
+          >
+            {micActive ? <Mic className="h-4 w-4 mland:h-3.5 mland:w-3.5" /> : <MicOff className="h-4 w-4 mland:h-3.5 mland:w-3.5" />}
+            {online && (
+              <span className="hidden text-[11px] font-bold sm:inline mland:hidden">
+                {online.voiceJoined ? (online.micMuted ? 'Đang tắt' : 'Đang bật') : 'Mic'}
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"

@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   Award,
   Check,
+  Eye,
   Hand,
   Lightbulb,
   Mic,
@@ -40,8 +41,8 @@ import {
   buildDefensePairMaps,
   canAttackBaiChuCards,
   canPileOnBaiChuCards,
+  getBaiChuActiveAttackers,
   getTableRankSet,
-  getTeamId,
   pickBotBaiChuAttackWave,
   pickBotBaiChuDefensePairs,
   pickBotBaiChuPileOnWave,
@@ -58,6 +59,7 @@ import { FxCanvas } from './FxCanvas';
 import { MobileLandscapeGuard } from './MobileLandscapeGuard';
 import { OpponentSeat } from './OpponentSeat';
 import { PlayerHand } from './PlayerHand';
+import { PlayingCard } from './PlayingCard';
 import { TableCenter } from './TableCenter';
 import { TopBar } from './TopBar';
 
@@ -130,6 +132,7 @@ export function SoloDemoTable({
   const [fxEvent, setFxEvent] = useState<FxBurst | null>(null);
   const [shakeSeq, setShakeSeq] = useState(0);
   const [winnerInfo, setWinnerInfo] = useState<{ seatId: SeatId; name: string; reason: string } | null>(null);
+  const [endedModalDismissed, setEndedModalDismissed] = useState(false);
 
   const timersRef = useRef<number[]>([]);
   const fxIdRef = useRef(1);
@@ -276,14 +279,29 @@ export function SoloDemoTable({
 
   const isBcTeamPhase = bc !== null && !bc.isOneVsOne && bc.finishOrder.length === 0;
   const bcSpotlightSeat = bc ? bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex : null;
+  const bcActiveAttackers = useMemo(
+    () =>
+      bc && bcState
+        ? getBaiChuActiveAttackers({
+            isOneVsOne: bc.isOneVsOne,
+            activeSeatIndices: bc.activeSeatIndices,
+            finishOrder: bc.finishOrder,
+            attackerSeatIndex: bc.attackerSeatIndex,
+            defenderSeatIndex: bc.defenderSeatIndex,
+            direction: bc.direction,
+            getCardCount: (idx) => bcState.seats[idx]?.cards.length ?? 0,
+          })
+        : [],
+    [bc, bcState]
+  );
+  const bcCoAttackerIdx = bcActiveAttackers.find((idx) => idx !== 0) ?? null;
   const isBcAttackerTeam =
     bc !== null &&
     bc.phase === 'playing' &&
-    bc.attackerSeatIndex !== null &&
-    (isBcTeamPhase ? getTeamId(0) === getTeamId(bc.attackerSeatIndex) : bc.attackerSeatIndex === 0) &&
-    !bc.finishOrder.includes(0);
+    bcActiveAttackers.includes(0);
   const isBcMyActiveAttack =
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     bc.allyFeedSeatIndex == null &&
     bcSpotlightSeat === 0 &&
@@ -291,6 +309,7 @@ export function SoloDemoTable({
     !bc.bouts.some((b) => !b.defense);
   const isBcMyAllyCanAsk =
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === 0 &&
@@ -298,6 +317,7 @@ export function SoloDemoTable({
     !bc.bouts.some((b) => !b.defense);
   const isBcMyAllyAsking =
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === 0 &&
@@ -305,6 +325,7 @@ export function SoloDemoTable({
     !bc.bouts.some((b) => !b.defense);
   const isBcMyAllyApproved =
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'playing' &&
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === 0 &&
@@ -314,10 +335,8 @@ export function SoloDemoTable({
     isBcMyActiveAttack &&
     bc !== null &&
     bc.bouts.length > 0 &&
-    isBcTeamPhase &&
-    bcState !== null &&
-    !bc.finishOrder.includes(2) &&
-    bcState.seats[2].cards.length > 0;
+    !bc.isOneVsOne &&
+    bcCoAttackerIdx !== null;
   const bcDefenderCardCount =
     bc && bcState && bc.defenderSeatIndex !== null ? bcState.seats[bc.defenderSeatIndex].cards.length : 0;
 
@@ -326,6 +345,12 @@ export function SoloDemoTable({
     const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
     return activeBottomCards.some((c) => ranks.has(c.rank));
   }, [isBcMyActiveAttack, bc, bcDefenderCardCount, activeBottomCards]);
+
+  const canBcAllyFeedMatch = useMemo(() => {
+    if (!isBcMyAllyCanAsk || !bc || bcDefenderCardCount <= 0) return false;
+    const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+    return activeBottomCards.some((c) => ranks.has(c.rank));
+  }, [isBcMyAllyCanAsk, bc, bcDefenderCardCount, activeBottomCards]);
 
   const drawRevealEnabled =
     winnerInfo === null &&
@@ -344,9 +369,10 @@ export function SoloDemoTable({
     enabled: drawRevealEnabled,
     trumpSuit: bc?.trumpSuit ?? null,
   });
-  const isBcDefender = bc !== null && bc.phase === 'playing' && bc.defenderSeatIndex === 0;
+  const isBcDefender = bc !== null && !bc.finishReveal && bc.phase === 'playing' && bc.defenderSeatIndex === 0;
   const isBcTakingParticipant =
     bc !== null &&
+    !bc.finishReveal &&
     bc.phase === 'taking' &&
     bc.defenderSeatIndex !== 0 &&
     !bc.finishOrder.includes(0) &&
@@ -405,6 +431,9 @@ export function SoloDemoTable({
       if (bc.phase === 'inspect-hand' || bc.phase === 'draw-order' || bc.phase === 'choose-direction' || bc.phase === 'teammate-decision') {
         return null;
       }
+      if (bc.finishReveal) {
+        return { text: 'Đang hiển thị lá bài cuối trên bàn (5 giây)...', valid: true };
+      }
       if (bc.phase === 'taking') {
         if (bc.defenderSeatIndex === 0) return { text: 'Bạn đang ôm bài · Chờ đồng đội & đối thủ gửi xong...', valid: null };
         if (selectedCards.length >= 1) {
@@ -446,7 +475,9 @@ export function SoloDemoTable({
       }
       if (isBcMyAllyCanAsk) {
         return {
-          text: 'Đồng đội đã đỡ hết! Bấm «Hỏi tấn đồng đội» nếu muốn xả bài (mở lại lượt đối thủ), hoặc bấm «Kết thúc đợt»',
+          text: canBcAllyFeedMatch
+            ? 'Đồng đội đã đỡ hết! Bấm «Hỏi tấn đồng đội» nếu muốn xả bài (mở lại lượt đối thủ), hoặc bấm «Kết thúc đợt»'
+            : 'Không có lá trùng cấp để tấn đồng đội — bấm «Kết thúc đợt» (hệ thống luôn hỏi để giữ kín bài)',
           valid: null,
         };
       }
@@ -496,7 +527,9 @@ export function SoloDemoTable({
             text:
               bc.isOneVsOne || !bcCanPassToMate
                 ? 'Không còn lá cùng cấp — bấm «Kết thúc lượt» để bốc bài & đổi lượt'
-                : 'Không còn lá cùng cấp — bấm «Mời đồng đội» hoặc «Kết thúc lượt»',
+                : isBcTeamPhase
+                  ? 'Không còn lá cùng cấp — bấm «Mời đồng đội» hoặc «Kết thúc lượt»'
+                  : 'Không còn lá cùng cấp — bấm «Chuyển lượt tấn» hoặc «Kết thúc lượt»',
             valid: null,
           };
         }
@@ -504,13 +537,18 @@ export function SoloDemoTable({
           text:
             bc.bouts.length === 0
               ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (tối đa ${bcDefenderCardCount} lá)`
-              : `Tấn thêm cùng cấp trên bàn (tối đa ${bcDefenderCardCount} lá)${!isBcTeamPhase ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
+              : `Tấn thêm cùng cấp trên bàn (tối đa ${bcDefenderCardCount} lá)${!bcCanPassToMate ? ' hoặc Kết thúc lượt' : isBcTeamPhase ? ', Mời đồng đội hoặc Kết thúc lượt' : ', Chuyển lượt tấn hoặc Kết thúc lượt'}`,
           valid: null,
         };
       }
       if (isBcAttackerTeam) {
         if (bc.bouts.some((b) => !b.defense)) return { text: 'Đợi đối thủ đỡ hoặc ôm...', valid: null };
-        return { text: 'Đang chờ Đồng đội Long tấn hoặc chuyển lượt...', valid: null };
+        const fallbackLabel = isBcTeamPhase ? 'Đồng đội' : 'Người chơi khác';
+        const attName =
+          bcSpotlightSeat !== null
+            ? bcState?.seats[bcSpotlightSeat]?.name ?? fallbackLabel
+            : fallbackLabel;
+        return { text: `Đang chờ ${attName} tấn hoặc chuyển lượt...`, valid: null };
       }
       return { text: 'Đợi lượt tấn công / phòng thủ...', valid: null };
     }
@@ -536,7 +574,7 @@ export function SoloDemoTable({
     if (!res.combo) return { text: 'Bộ bài chưa hợp lệ', valid: false };
     if (!res.valid) return { text: `${res.combo.label} · Chưa thắng được bài trên bàn`, valid: false };
     return { text: res.isChop ? `${res.combo.label} · CHẶT ĐƯỢC!` : `${res.combo.label} · Hợp lệ`, valid: true };
-  }, [mode, winnerInfo, bcState, bc, isBcDefender, isBcMyActiveAttack, isBcMyAllyCanAsk, isBcMyAllyAsking, isBcMyAllyApproved, canBcAttackerAddMore, bcCanPassToMate, isBcAttackerTeam, bcDefenderCardCount, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
+  }, [mode, winnerInfo, bcState, bc, bcSpotlightSeat, isBcTeamPhase, isBcDefender, isBcMyActiveAttack, isBcMyAllyCanAsk, canBcAllyFeedMatch, isBcMyAllyAsking, isBcMyAllyApproved, canBcAttackerAddMore, bcCanPassToMate, isBcAttackerTeam, bcDefenderCardCount, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
 
   const canPlaySelected = useMemo(() => {
     if (mode === 'baichu' && bc) {
@@ -893,12 +931,38 @@ export function SoloDemoTable({
     return null;
   }, [mode, selectedCards]);
 
+  const soloWinner =
+    winnerInfo ??
+    (bcState?.winner
+      ? {
+          seatId: (bcState.winner.isBottomWin ? 'bottom' : 'right') as SeatId,
+          name: bcState.winner.name,
+          reason: bcState.winner.reason,
+        }
+      : null);
+
+  useEffect(() => {
+    if (!soloWinner) {
+      setEndedModalDismissed(false);
+    }
+  }, [soloWinner, roundKey]);
+
+  useEffect(() => {
+    if (!soloWinner || endedModalDismissed) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEndedModalDismissed(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [soloWinner, endedModalDismissed]);
+
   const toSeatDisplay = (s: SeatState) => ({
     name: s.name,
     initials: s.initials,
     accent: s.accent,
     score: s.score,
     cardCount: s.cards.length,
+    revealedCards: soloWinner ? s.cards : undefined,
     passed: s.passed,
     declaredSam: s.declaredSam,
     isSpeaking: s.isSpeaking,
@@ -915,6 +979,7 @@ export function SoloDemoTable({
       accent: s.accent,
       score: s.score,
       cardCount: s.cards.length,
+      revealedCards: soloWinner ? s.cards : undefined,
       passed: false,
       declaredSam: false,
       isSpeaking: false,
@@ -929,16 +994,6 @@ export function SoloDemoTable({
               : { label: tone === 'ally' ? 'Đồng đội' : 'Đối thủ', tone },
     };
   };
-
-  const soloWinner =
-    winnerInfo ??
-    (bcState?.winner
-      ? {
-          seatId: (bcState.winner.isBottomWin ? 'bottom' : 'right') as SeatId,
-          name: bcState.winner.name,
-          reason: bcState.winner.reason,
-        }
-      : null);
 
   return (
     <LayoutGroup>
@@ -1176,6 +1231,27 @@ export function SoloDemoTable({
           </button>
 
           <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+            {soloWinner && endedModalDismissed ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setEndedModalDismissed(false)}
+                  className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-amber-300/50 bg-amber-500/20 px-3.5 py-2 text-xs font-bold text-amber-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                >
+                  <Award className="h-3.5 w-3.5" />
+                  <span>Xem kết quả</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startRound(mode)}
+                  className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>Ván mới</span>
+                </button>
+              </>
+            ) : (
+            <>
             <button
               type="button"
               onClick={handleSortHand}
@@ -1250,7 +1326,7 @@ export function SoloDemoTable({
                         className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                       >
                         <Users className="h-3.5 w-3.5" />
-                        <span>Mời đồng đội</span>
+                        <span>{isBcTeamPhase ? 'Mời đồng đội' : 'Chuyển lượt tấn'}</span>
                       </button>
                     )}
                     {bc.bouts.length > 0 && (
@@ -1286,15 +1362,18 @@ export function SoloDemoTable({
                     <button
                       type="button"
                       onClick={() => soloBaiChu.doneAttack(0)}
-                      className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                      className={`interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px] ${
+                        !canBcAllyFeedMatch ? 'animate-pulse' : ''
+                      }`}
                     >
                       <Check className="h-3.5 w-3.5" />
                       <span>Kết thúc đợt</span>
                     </button>
                     <button
                       type="button"
+                      disabled={!canBcAllyFeedMatch}
                       onClick={() => soloBaiChu.askAllyFeed(0)}
-                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
                     >
                       <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                       <span>Hỏi tấn đồng đội</span>
@@ -1412,23 +1491,36 @@ export function SoloDemoTable({
                 )}
               </>
             )}
+            </>
+            )}
           </div>
         </footer>
 
         <AnimatePresence>
-          {soloWinner && (
+          {soloWinner && !endedModalDismissed && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+              onClick={() => setEndedModalDismissed(true)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
             >
               <motion.div
                 initial={{ scale: 0.9, opacity: 0, y: 12 }}
                 animate={{ scale: 1, opacity: 1, y: 0 }}
                 exit={{ scale: 0.94, opacity: 0 }}
-                className="max-h-[calc(100dvh-20px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl mland:max-w-md mland:p-3.5"
+                onClick={(e) => e.stopPropagation()}
+                className="relative max-h-[calc(100dvh-20px)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl mland:max-w-md mland:p-3.5"
               >
+                <button
+                  type="button"
+                  onClick={() => setEndedModalDismissed(true)}
+                  aria-label="Đóng bảng kết quả"
+                  title="Đóng để xem bàn bài"
+                  className="interactive-btn absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/10 text-stone-200 hover:bg-white/20"
+                >
+                  <X className="h-4 w-4" />
+                </button>
                 <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15 text-amber-300">
                   <Award className="h-7 w-7" />
                 </div>
@@ -1436,14 +1528,43 @@ export function SoloDemoTable({
                   {soloWinner.seatId === 'bottom' ? 'Bạn Thắng Rồi!' : `${soloWinner.name} Nhất!`}
                 </h2>
                 <p className="mt-1 text-xs font-medium text-stone-300">{soloWinner.reason}</p>
-                <button
-                  type="button"
-                  onClick={() => startRound(mode)}
-                  className="interactive-btn mt-5 flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-stone-950 shadow-lg"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>Ván mới</span>
-                </button>
+                {(mode === 'tlmn' || mode === 'sam') && currentTrick.length > 0 && (
+                  <div className="mt-3 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-2.5 text-center">
+                    <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                      Bài về nhất ({soloWinner.name})
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center -space-x-2">
+                      {currentTrick.map((c) => (
+                        <PlayingCard
+                          key={c.id}
+                          card={c}
+                          fourColor={fourColor}
+                          showHeoLabel={false}
+                          size="xs"
+                          elevation="table"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="mt-4 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEndedModalDismissed(true)}
+                    className="interactive-btn flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-bold text-sky-200"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>Xem bàn bài</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => startRound(mode)}
+                    className="interactive-btn flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-stone-950 shadow-lg"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>Ván mới</span>
+                  </button>
+                </div>
               </motion.div>
             </motion.div>
           )}

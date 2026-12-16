@@ -190,6 +190,13 @@ export type BaiChuActionKind = 'deal' | 'draw' | 'attack' | 'defend' | 'take' | 
 
 export type BaiChuAllyFeedStage = 'can-ask' | 'asking' | 'approved';
 
+export interface BaiChuFinishReveal {
+  seatIndex: number;
+  rank: number;
+  cards: Card[];
+  endsAt: number;
+}
+
 export interface BaiChuClientState {
   phase: BaiChuPhase;
   isOneVsOne: boolean;
@@ -224,6 +231,7 @@ export interface BaiChuClientState {
   lastDrawSeq: number;
   lastTakerSeatIndex?: number | null;
   lastRefillSeats?: number[];
+  finishReveal?: BaiChuFinishReveal | null;
 }
 
 export interface ClientRoomState {
