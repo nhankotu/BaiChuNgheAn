@@ -1,0 +1,519 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import type { Card, GameMode, Suit } from '../types/card';
+import type { BaiChuActionKind } from '../types/multiplayer';
+import type { DefensePairVisual } from '../engine/baiChu';
+import { isPowerCard } from '../engine/deck';
+import { cardSfx } from '../audio/cardSfx';
+import { PlayingCard, type CardSize } from './PlayingCard';
+
+interface PlayerHandProps {
+  cards: Card[];
+  selectedIds: Set<string>;
+  cardPairMap?: Map<string, DefensePairVisual>;
+  disableScrub?: boolean;
+  meldCardIds?: Set<string>;
+  mode: GameMode;
+  trumpSuit?: Suit | null;
+  fourColor: boolean;
+  roundKey: number;
+  dealing: boolean;
+  freshCardIds?: Set<string>;
+  lastActionType?: BaiChuActionKind;
+  canFlickPlay: boolean;
+  comboHint?: { text: string; valid: boolean | null } | null;
+  onToggleCard: (cardId: string) => void;
+  onSetSelection: (updater: (prev: Set<string>) => Set<string>) => void;
+  onFlickPlay: () => void;
+}
+
+export interface FanPose {
+  x: number;
+  y: number;
+  rotate: number;
+  zIndex: number;
+}
+
+export function computeFanPose(
+  index: number,
+  total: number,
+  containerWidth: number,
+  cardWidth: number,
+  isSelected: boolean,
+  isMobileLandscape = false
+): FanPose {
+  if (total <= 0) return { x: 0, y: 0, rotate: 0, zIndex: 1 };
+  const mid = (total - 1) / 2;
+  const offset = index - mid;
+  const isCompact = containerWidth < 480 && !isMobileLandscape;
+
+  // Reserve extra side room for fan rotation so outer corner indices never clip
+  const sideBuffer = isMobileLandscape ? 40 : isCompact ? 48 : 34;
+  const safeSpan = Math.max(cardWidth, containerWidth - cardWidth - sideBuffer);
+  const idealStep = isMobileLandscape ? cardWidth * 0.72 : cardWidth * 0.52;
+  const stepX = total > 1 ? Math.min(idealStep, safeSpan / (total - 1)) : 0;
+
+  const maxAngle = isMobileLandscape
+    ? Math.min(14, total * 1.1)
+    : isCompact
+      ? Math.min(18, total * 1.55)
+      : Math.min(28, total * 2.3);
+  const angleStep = total > 1 ? maxAngle / (total - 1) : 0;
+  const rotate = offset * angleStep;
+
+  const norm = mid > 0 ? offset / mid : 0;
+  const arcDrop =
+    norm * norm * Math.min(isMobileLandscape ? 7 : isCompact ? 9 : 14, total * 1.1);
+  const selectLift = isSelected ? (isMobileLandscape ? -14 : -20) : 0;
+
+  return {
+    x: offset * stepX,
+    y: arcDrop + selectLift,
+    rotate,
+    zIndex: index + 1,
+  };
+}
+
+export function PlayerHand({
+  cards,
+  selectedIds,
+  cardPairMap,
+  disableScrub = false,
+  meldCardIds,
+  mode,
+  trumpSuit = null,
+  fourColor,
+  roundKey,
+  dealing,
+  freshCardIds,
+  lastActionType = null,
+  canFlickPlay,
+  comboHint,
+  onToggleCard,
+  onSetSelection,
+  onFlickPlay,
+}: PlayerHandProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevCardIdsRef = useRef<Set<string>>(new Set());
+  const prevRoundRef = useRef<number>(roundKey);
+  const [containerWidth, setContainerWidth] = useState(380);
+  const [viewportSize, setViewportSize] = useState(() =>
+    typeof window !== 'undefined'
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: 1024, h: 768 }
+  );
+  const [dragLiftY, setDragLiftY] = useState(0);
+  const [dealRevealedIdx, setDealRevealedIdx] = useState<number>(-1);
+
+  const newOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (prevRoundRef.current !== roundKey) {
+      return map;
+    }
+    let seq = 0;
+    for (const c of cards) {
+      if (!prevCardIdsRef.current.has(c.id)) {
+        map.set(c.id, seq++);
+      }
+    }
+    return map;
+  }, [cards, roundKey]);
+
+  useEffect(() => {
+    prevRoundRef.current = roundKey;
+    prevCardIdsRef.current = new Set(cards.map((c) => c.id));
+  }, [cards, roundKey]);
+
+  // Flip dealt initial cards open 1-by-1 as each lands
+  useEffect(() => {
+    if (!dealing) {
+      setDealRevealedIdx(999);
+      return;
+    }
+    setDealRevealedIdx(-1);
+    const total = Math.max(8, cards.length);
+    const timers: number[] = [];
+    for (let i = 0; i < total; i++) {
+      timers.push(
+        window.setTimeout(() => {
+          setDealRevealedIdx(i);
+        }, 230 + i * 205)
+      );
+    }
+    return () => timers.forEach((t) => window.clearTimeout(t));
+  }, [dealing, roundKey, cards.length]);
+
+  const gestureRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    mode: 'pending' | 'scrub' | 'flick';
+    initialCardId: string | null;
+    scrubSelectState: boolean;
+    scrubVisited: Set<string>;
+  }>({
+    active: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    mode: 'pending',
+    initialCardId: null,
+    scrubSelectState: true,
+    scrubVisited: new Set(),
+  });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      setContainerWidth(el.clientWidth || 380);
+      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+
+  const isMobileLandscape = viewportSize.w > viewportSize.h && viewportSize.h <= 540;
+
+  const cardWidth = useMemo(() => {
+    if (isMobileLandscape) return 58;
+    if (viewportSize.w < 640) return 56;
+    if (viewportSize.w < 768) return 80;
+    return 92;
+  }, [isMobileLandscape, viewportSize.w]);
+
+  const findCardAtPoint = (clientX: number, clientY: number, checkY: boolean): string | null => {
+    // Check from rightmost / front-most (top zIndex) to leftmost so overlapped cards hit accurately
+    for (let i = cards.length - 1; i >= 0; i--) {
+      const id = cards[i].id;
+      const node = cardRefs.current.get(id);
+      if (!node) continue;
+      const rect = node.getBoundingClientRect();
+      if (
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        (!checkY || (clientY >= rect.top && clientY <= rect.bottom))
+      ) {
+        return id;
+      }
+    }
+    return null;
+  };
+
+  const singleRowMax = isMobileLandscape || viewportSize.w < 640 ? 12 : 14;
+  const isMultiRow = cards.length > singleRowMax;
+  const rowCount = !isMultiRow ? 1 : cards.length > (isMobileLandscape ? 24 : 28) ? 3 : 2;
+  const handCardSize: CardSize = !isMultiRow
+    ? 'lg'
+    : isMobileLandscape
+      ? 'sm'
+      : cards.length > 20
+        ? 'md'
+        : 'lg';
+
+  const effectiveCardWidth = useMemo(() => {
+    if (handCardSize === 'sm') {
+      if (isMobileLandscape) return 40;
+      return viewportSize.w < 640 ? 48 : 56;
+    }
+    if (handCardSize === 'md') {
+      if (isMobileLandscape) return 46;
+      if (viewportSize.w < 640) return 54;
+      if (viewportSize.w < 768) return 70;
+      return 78;
+    }
+    return cardWidth;
+  }, [handCardSize, isMobileLandscape, viewportSize.w, cardWidth]);
+
+  const rowLayouts = useMemo(() => {
+    if (!isMultiRow) return null;
+    const perRow = Math.ceil(cards.length / rowCount);
+    const rowStepY = isMobileLandscape
+      ? rowCount === 3
+        ? 21
+        : 28
+      : rowCount === 3
+        ? 34
+        : 44;
+    const safeSpan = Math.max(effectiveCardWidth, containerWidth - effectiveCardWidth - 16);
+    const list: FanPose[] = new Array(cards.length);
+
+    for (let r = 0; r < rowCount; r++) {
+      const start = r * perRow;
+      const end = Math.min(cards.length, start + perRow);
+      const len = end - start;
+      if (len <= 0) continue;
+      const stepX = len > 1 ? Math.min(effectiveCardWidth * 0.72, safeSpan / (len - 1)) : 0;
+      const mid = (len - 1) / 2;
+      const baseRowY = -((rowCount - 1 - r) * rowStepY);
+
+      for (let c = 0; c < len; c++) {
+        const idx = start + c;
+        const isSel = selectedIds.has(cards[idx].id) || Boolean(cardPairMap?.has(cards[idx].id));
+        const lift = isSel ? (isMobileLandscape ? -10 : -16) : 0;
+        list[idx] = {
+          x: (c - mid) * stepX,
+          y: baseRowY + lift,
+          rotate: 0,
+          zIndex: idx + 1,
+        };
+      }
+    }
+    return list;
+  }, [isMultiRow, cards, rowCount, isMobileLandscape, effectiveCardWidth, containerWidth, selectedIds, cardPairMap]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    cardSfx.unlock();
+    const hitId = findCardAtPoint(e.clientX, e.clientY, isMultiRow);
+    if (!hitId) return;
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const willSelect = !(selectedIds.has(hitId) || Boolean(cardPairMap?.has(hitId)));
+
+    gestureRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      mode: 'pending',
+      initialCardId: hitId,
+      scrubSelectState: willSelect,
+      scrubVisited: new Set([hitId]),
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    const dist = Math.hypot(dx, dy);
+
+    if (g.mode === 'pending') {
+      if (dist < 9) return;
+      if (dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.15 && (selectedIds.size > 0 || (cardPairMap?.size ?? 0) > 0) && canFlickPlay) {
+        g.mode = 'flick';
+      } else if (!disableScrub) {
+        g.mode = 'scrub';
+        // Apply initial card in scrub state
+        if (g.initialCardId) {
+          onSetSelection((prev) => {
+            const next = new Set(prev);
+            if (g.scrubSelectState) next.add(g.initialCardId!);
+            else next.delete(g.initialCardId!);
+            return next;
+          });
+          cardSfx.playCardTap(g.scrubSelectState);
+        }
+      }
+    }
+
+    if (g.mode === 'scrub') {
+      const hitId = findCardAtPoint(e.clientX, e.clientY, isMultiRow);
+      if (hitId && !g.scrubVisited.has(hitId)) {
+        g.scrubVisited.add(hitId);
+        onSetSelection((prev) => {
+          const next = new Set(prev);
+          if (g.scrubSelectState) next.add(hitId);
+          else next.delete(hitId);
+          return next;
+        });
+        cardSfx.playCardTap(g.scrubSelectState);
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate?.(6);
+        }
+      }
+    } else if (g.mode === 'flick') {
+      setDragLiftY(Math.max(-135, Math.min(10, dy)));
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+
+    const dy = e.clientY - g.startY;
+    const wasMode = g.mode;
+    const initialId = g.initialCardId;
+
+    g.active = false;
+    g.mode = 'pending';
+    setDragLiftY(0);
+
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if capture already released
+    }
+
+    if (wasMode === 'pending' && initialId) {
+      onToggleCard(initialId);
+    } else if (wasMode === 'flick' && dy < -65 && canFlickPlay) {
+      onFlickPlay();
+    }
+  };
+
+  return (
+    <div className="relative flex w-full flex-col items-center">
+      {/* Live Combo / Deadwood Evaluation Pill */}
+      {comboHint && (
+        <motion.div
+          initial={{ opacity: 0, y: 6, scale: 0.94 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          className={`mb-1.5 flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold tracking-wide shadow-lg backdrop-blur-md sm:text-xs mland:mb-0.5 mland:px-2.5 mland:py-0 mland:text-[10px] ${
+            comboHint.valid === true
+              ? 'border-emerald-400/65 bg-emerald-950/85 text-emerald-200'
+              : comboHint.valid === false
+                ? 'border-rose-400/60 bg-rose-950/85 text-rose-200'
+                : 'border-amber-400/50 bg-[#0b1324]/85 text-amber-200'
+          }`}
+        >
+          <span>{comboHint.text}</span>
+          {cards.length >= 13 && (
+            <span className="rounded-full bg-white/15 px-1.5 py-0 text-[9px] font-extrabold text-amber-200">
+              {cards.length} lá
+            </span>
+          )}
+        </motion.div>
+      )}
+
+      {/* Fanned / Multi-Row Card Surface */}
+      <div
+        ref={containerRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className={`hand-gesture-surface relative flex w-full max-w-[780px] items-end justify-center mland:max-w-[760px] ${
+          isMultiRow
+            ? rowCount === 3
+              ? 'h-[218px] sm:h-[238px] mland:h-[118px]'
+              : 'h-[188px] sm:h-[212px] mland:h-[106px]'
+            : 'h-[112px] sm:h-[144px] md:h-[160px] mland:h-[94px]'
+        }`}
+      >
+        {cards.map((card, idx) => {
+          const pairVisual = cardPairMap?.get(card.id) ?? null;
+          const isSelected = selectedIds.has(card.id) || Boolean(pairVisual);
+          const isMeld = meldCardIds?.has(card.id) ?? false;
+          const newIdx = newOrderMap.get(card.id);
+          const isFreshCard = !dealing && Boolean(freshCardIds?.has(card.id));
+          const isFastTake = !dealing && lastActionType === 'take' && newIdx !== undefined;
+          const pose =
+            rowLayouts?.[idx] ??
+            computeFanPose(
+              idx,
+              cards.length,
+              containerWidth,
+              cardWidth,
+              isSelected,
+              isMobileLandscape
+            );
+          const extraY = isSelected && dragLiftY !== 0 ? dragLiftY : 0;
+
+          return (
+            <motion.div
+              key={card.id}
+              ref={(el) => {
+                if (el) cardRefs.current.set(card.id, el);
+                else cardRefs.current.delete(card.id);
+              }}
+              initial={
+                dealing
+                  ? { x: 0, y: -155, rotate: -14, scale: 0.68, opacity: 0 }
+                  : isFreshCard
+                    ? { x: 0, y: -90, rotate: 0, scale: 1.06, opacity: 0.85 }
+                    : isFastTake
+                      ? { x: 0, y: -110, rotate: 0, scale: 0.85, opacity: 0 }
+                      : { x: pose.x, y: pose.y - 24, rotate: pose.rotate, scale: 0.9, opacity: 0 }
+              }
+              animate={{
+                x: pose.x,
+                y: pose.y + extraY,
+                rotate: pose.rotate,
+                scale: isSelected ? 1.05 : 1,
+                opacity: 1,
+              }}
+              transition={
+                dragLiftY !== 0 && isSelected
+                  ? { type: 'spring', stiffness: 720, damping: 38 }
+                  : dealing
+                    ? {
+                        type: 'spring',
+                        stiffness: 175,
+                        damping: 22,
+                        mass: 1.05,
+                        delay: idx * 0.205,
+                      }
+                    : isFreshCard
+                      ? {
+                          type: 'spring',
+                          stiffness: 260,
+                          damping: 24,
+                        }
+                      : isFastTake
+                        ? {
+                            type: 'spring',
+                            stiffness: 620,
+                            damping: 34,
+                            mass: 0.7,
+                            delay: newIdx * 0.035,
+                          }
+                        : {
+                            type: 'spring',
+                            stiffness: 520,
+                            damping: 30,
+                            mass: 0.75,
+                          }
+              }
+              style={{
+                position: 'absolute',
+                bottom: isMobileLandscape ? (isMultiRow ? 6 : 11) : 4,
+                zIndex: pose.zIndex,
+                transformOrigin: '50% 140%',
+                cursor: 'pointer',
+              }}
+            >
+              <PlayingCard
+                card={card}
+                faceUp={!dealing || idx <= dealRevealedIdx}
+                fourColor={fourColor}
+                selected={isSelected}
+                isMeld={isMeld}
+                isPower={isPowerCard(card, mode) || (trumpSuit !== null && card.suit === trumpSuit)}
+                showHeoLabel={mode !== 'phom' && mode !== 'baichu'}
+                size={handCardSize}
+                layoutId={`${roundKey}-${card.id}`}
+                elevation={isSelected ? 'selected' : 'rest'}
+                pairVisual={pairVisual}
+                className={
+                  isFreshCard && !isSelected
+                    ? 'rounded-[9px] ring-2 ring-amber-300/85 shadow-[0_0_16px_rgba(251,191,36,0.48)]'
+                    : ''
+                }
+                badgeText={
+                  isMeld
+                    ? 'Phỏm'
+                    : trumpSuit !== null && card.suit === trumpSuit
+                      ? 'Chủ'
+                      : undefined
+                }
+              />
+            </motion.div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

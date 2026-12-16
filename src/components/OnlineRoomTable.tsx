@@ -1,0 +1,1289 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import {
+  ArrowUpDown,
+  Award,
+  Check,
+  Clock,
+  Crown,
+  Hand,
+  Lightbulb,
+  Mic,
+  MicOff,
+  Play,
+  Shield,
+  SkipForward,
+  Sparkles,
+  Swords,
+  Users,
+  X,
+} from 'lucide-react';
+import type { Socket } from 'socket.io-client';
+import type { FxBurst, GameMode, TableTheme } from '../types/card';
+import type { ClientRoomState, ClientSeatView, UserProfile } from '../types/multiplayer';
+import { sortPhomBasic, sortSam, sortTlmn, sortTlmnByGroup } from '../engine/deck';
+import {
+  calcPhomPoints,
+  canBeatSam,
+  canBeatTlmn,
+  canEatPhomCard,
+  detectPhomSets,
+  evaluateSamCombo,
+  evaluateTlmnCombo,
+  pickBotMove,
+  pickBotPhomDiscard,
+} from '../engine/rules';
+import {
+  buildDefensePairMaps,
+  canAttackBaiChuCards,
+  canPileOnBaiChuCards,
+  getTableRankSet,
+  getTeamId,
+  pickBotBaiChuAttackWave,
+  pickBotBaiChuDefensePairs,
+  pickBotBaiChuPileOnWave,
+  pruneDefensePairs,
+  sortBaiChu,
+  toggleDefensePairForCard,
+  type DefensePair,
+} from '../engine/baiChu';
+import { cardSfx } from '../audio/cardSfx';
+import { useCardDrawReveal } from '../hooks/useCardDrawReveal';
+import { VoiceMeshManager } from '../network/voiceChat';
+import { BaiChuCenter } from './BaiChuCenter';
+import { DrawRevealOverlay } from './DrawRevealOverlay';
+import { FxCanvas } from './FxCanvas';
+import { MobileLandscapeGuard } from './MobileLandscapeGuard';
+import { OpponentSeat } from './OpponentSeat';
+import { PlayerHand } from './PlayerHand';
+import { RoomChatDrawer } from './RoomChatDrawer';
+import { TableCenter } from './TableCenter';
+import { TopBar } from './TopBar';
+import { WaitingRoomOverlay } from './WaitingRoomOverlay';
+
+interface OnlineRoomTableProps {
+  socket: Socket;
+  user: UserProfile;
+  room: ClientRoomState;
+  theme: TableTheme;
+  fourColor: boolean;
+  sfxMuted: boolean;
+  onChangeTheme: (theme: TableTheme) => void;
+  onToggleFourColor: () => void;
+  onToggleSfx: () => void;
+  onNotify: (msg: string) => void;
+  onLeaveRoom: () => void;
+}
+
+export function OnlineRoomTable({
+  socket,
+  user,
+  room,
+  theme,
+  fourColor,
+  sfxMuted,
+  onChangeTheme,
+  onToggleFourColor,
+  onToggleSfx,
+  onNotify,
+  onLeaveRoom,
+}: OnlineRoomTableProps) {
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [defensePairs, setDefensePairs] = useState<DefensePair[]>([]);
+  const [selectedBoutId, setSelectedBoutId] = useState<string | null>(null);
+  const [groupSort, setGroupSort] = useState(false);
+  const [customOrderIds, setCustomOrderIds] = useState<string[] | null>(null);
+  const [dealing, setDealing] = useState(false);
+  const [shakeSeq, setShakeSeq] = useState(0);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
+  const [turnSecondsLeft, setTurnSecondsLeft] = useState<number | null>(null);
+  const [visibleFx, setVisibleFx] = useState<FxBurst | null>(null);
+
+  const voiceRef = useRef<VoiceMeshManager | null>(null);
+  const [voiceJoined, setVoiceJoined] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+
+  const lastRoundRef = useRef<number>(room.roundKey);
+  const lastFxIdRef = useRef<number | null>(null);
+  const fxHideTimerRef = useRef<number | null>(null);
+  const lastChatLenRef = useRef<number>(room.chat.length);
+
+  // Clean up WebRTC voice & FX timer on unmount
+  useEffect(() => {
+    const mgr = new VoiceMeshManager();
+    voiceRef.current = mgr;
+    return () => {
+      mgr.leaveVoice();
+      voiceRef.current = null;
+      if (fxHideTimerRef.current) window.clearTimeout(fxHideTimerRef.current);
+    };
+  }, []);
+
+  // Reset hand selection + trigger dealing animation when roundKey advances
+  useEffect(() => {
+    if (room.phase === 'playing' && room.roundKey !== lastRoundRef.current) {
+      lastRoundRef.current = room.roundKey;
+      setSelectedIds(new Set());
+      setCustomOrderIds(null);
+      setDealing(true);
+      const timers: number[] = [];
+      for (let i = 0; i < 8; i++) {
+        timers.push(window.setTimeout(() => cardSfx.playDealTick(i), i * 215));
+      }
+      timers.push(window.setTimeout(() => setDealing(false), 2450));
+      return () => timers.forEach((t) => window.clearTimeout(t));
+    }
+    if (room.phase === 'waiting') {
+      setSelectedIds(new Set());
+      setCustomOrderIds(null);
+    }
+  }, [room.phase, room.roundKey]);
+
+  // Play SFX + screen micro-shake + brief auto-hide banner when server broadcasts a new fxEvent
+  useEffect(() => {
+    if (!room.fxEvent) {
+      if (fxHideTimerRef.current) {
+        window.clearTimeout(fxHideTimerRef.current);
+        fxHideTimerRef.current = null;
+      }
+      setVisibleFx(null);
+      return;
+    }
+    if (room.fxEvent.id === lastFxIdRef.current) return;
+    const fxId = room.fxEvent.id;
+    lastFxIdRef.current = fxId;
+    setVisibleFx(room.fxEvent);
+
+    if (fxHideTimerRef.current) window.clearTimeout(fxHideTimerRef.current);
+    fxHideTimerRef.current = window.setTimeout(() => {
+      setVisibleFx((cur) => (cur?.id === fxId ? null : cur));
+      fxHideTimerRef.current = null;
+    }, 1350);
+
+    if (room.fxEvent.type === 'slam' || room.fxEvent.type === 'sam') {
+      cardSfx.playPowerSlam();
+      setShakeSeq((s) => s + 1);
+    } else if (room.fxEvent.type === 'win') {
+      cardSfx.playVictoryFanfare();
+      setShakeSeq((s) => s + 1);
+    } else {
+      cardSfx.playCardPlay(2);
+    }
+  }, [room.fxEvent]);
+
+  // Track live turn countdown when room has turnEndsAt
+  useEffect(() => {
+    if (room.phase !== 'playing' || room.turnEndsAt === null) {
+      setTurnSecondsLeft(null);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((room.turnEndsAt! - Date.now()) / 1000));
+      setTurnSecondsLeft(left);
+    };
+    tick();
+    const iv = window.setInterval(tick, 250);
+    return () => window.clearInterval(iv);
+  }, [room.phase, room.turnEndsAt]);
+
+  // Track unread chat messages when drawer is closed
+  useEffect(() => {
+    if (room.chat.length > lastChatLenRef.current) {
+      if (!chatOpen) {
+        const delta = room.chat.length - lastChatLenRef.current;
+        setUnreadChat((u) => u + delta);
+      }
+      lastChatLenRef.current = room.chat.length;
+    } else {
+      lastChatLenRef.current = room.chat.length;
+    }
+  }, [room.chat.length, chatOpen]);
+
+  // Relative seat rotation around local player
+  const myIdx = room.mySeatIndex;
+  const seatBottom = room.seats[myIdx];
+  const seatRight = room.seats[(myIdx + 1) % 4];
+  const seatTop = room.seats[(myIdx + 2) % 4];
+  const seatLeft = room.seats[(myIdx + 3) % 4];
+
+  // Find actual upstream occupied seat for Phom eating (works for 2, 3, or 4 players)
+  const upstreamSeat = useMemo(() => {
+    for (let step = 1; step <= 4; step++) {
+      const idx = (myIdx + 4 - step) % 4;
+      const cand = room.seats[idx];
+      if (cand) return cand;
+    }
+    return null;
+  }, [room.seats, myIdx]);
+
+  const rawMyCards = seatBottom?.cards ?? [];
+  const myCards = useMemo(() => {
+    if (!customOrderIds) return rawMyCards;
+    const byId = new Map(rawMyCards.map((c) => [c.id, c]));
+    const ordered = customOrderIds.map((id) => byId.get(id)).filter((c): c is NonNullable<typeof c> => Boolean(c));
+    const seen = new Set(ordered.map((c) => c.id));
+    const extras = rawMyCards.filter((c) => !seen.has(c.id));
+    return [...ordered, ...extras];
+  }, [rawMyCards, customOrderIds]);
+
+  const selectedCards = useMemo(
+    () => myCards.filter((c) => selectedIds.has(c.id)),
+    [myCards, selectedIds]
+  );
+
+  const isHost = room.hostId === user.id;
+  const isMyTurn = room.phase === 'playing' && room.turnSeatIndex === myIdx;
+
+  const phomAnalysis = useMemo(() => {
+    if (room.mode !== 'phom') return null;
+    return detectPhomSets(myCards);
+  }, [room.mode, myCards]);
+
+  const canEatUpstream = useMemo(() => {
+    if (room.mode !== 'phom' || !isMyTurn || room.phomPhase !== 'draw' || !upstreamSeat) return false;
+    if (upstreamSeat.discards.length === 0) return false;
+    const candidate = upstreamSeat.discards[upstreamSeat.discards.length - 1];
+    return canEatPhomCard(myCards, candidate);
+  }, [room.mode, isMyTurn, room.phomPhase, upstreamSeat, myCards]);
+
+  // Bai Chu derived roles
+  const bc = room.mode === 'baichu' ? room.baiChu ?? null : null;
+  const spotlightIdx = bc ? bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex : null;
+  const isBcAttackerTeam =
+    bc !== null &&
+    bc.phase === 'playing' &&
+    bc.attackerSeatIndex !== null &&
+    (bc.isOneVsOne ? bc.attackerSeatIndex === myIdx : getTeamId(myIdx) === getTeamId(bc.attackerSeatIndex)) &&
+    !bc.finishOrder.includes(myIdx);
+  const isMyActiveAttack =
+    bc !== null &&
+    bc.phase === 'playing' &&
+    spotlightIdx === myIdx &&
+    !bc.finishOrder.includes(myIdx) &&
+    !bc.bouts.some((b) => !b.defense);
+  const mateIdx = (myIdx + 2) % 4;
+  const canPassAttackToMate =
+    isMyActiveAttack &&
+    bc !== null &&
+    !bc.isOneVsOne &&
+    !bc.finishOrder.includes(mateIdx) &&
+    (room.seats[mateIdx]?.cardCount ?? 0) > 0;
+  const defenderCardCount =
+    bc && bc.defenderSeatIndex !== null ? room.seats[bc.defenderSeatIndex]?.cardCount ?? 0 : 0;
+  const isBcDefender =
+    bc !== null && bc.phase === 'playing' && bc.defenderSeatIndex === myIdx;
+  const isBcTakingParticipant =
+    bc !== null &&
+    bc.phase === 'taking' &&
+    bc.defenderSeatIndex !== myIdx &&
+    !bc.finishOrder.includes(myIdx) &&
+    myCards.length > 0;
+
+  const canAttackerAddMore = useMemo(() => {
+    if (!isMyActiveAttack || !bc || bc.bouts.length === 0 || defenderCardCount <= 0) return false;
+    const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+    return myCards.some((c) => ranks.has(c.rank));
+  }, [isMyActiveAttack, bc, defenderCardCount, myCards]);
+
+  const drawRevealEnabled =
+    room.phase === 'playing' &&
+    !dealing &&
+    ((room.mode === 'baichu' &&
+      bc?.phase === 'playing' &&
+      bc.lastTakerSeatIndex !== myIdx) ||
+      room.mode === 'phom');
+
+  const {
+    visibleCards: visibleMyCards,
+    activeReveal,
+    freshGlowIds,
+    skipReveal,
+  } = useCardDrawReveal({
+    cards: myCards,
+    roundKey: room.roundKey,
+    enabled: drawRevealEnabled,
+    trumpSuit: bc?.trumpSuit ?? null,
+  });
+
+  const undefendedBouts = useMemo(() => (bc ? bc.bouts.filter((b) => !b.defense) : []), [bc]);
+
+  useEffect(() => {
+    if (!isBcDefender || undefendedBouts.length === 0) {
+      setDefensePairs([]);
+      return;
+    }
+    setDefensePairs((prev) => pruneDefensePairs(prev, undefendedBouts, myCards));
+  }, [isBcDefender, undefendedBouts, myCards]);
+
+  const { boutPairMap, cardPairMap, pairedBoutIds } = useMemo(
+    () => buildDefensePairMaps(defensePairs),
+    [defensePairs]
+  );
+
+  const activeTargetBout = useMemo(() => {
+    if (!isBcDefender || undefendedBouts.length === 0) return null;
+    return (
+      (selectedBoutId && !pairedBoutIds.has(selectedBoutId)
+        ? undefendedBouts.find((b) => b.id === selectedBoutId)
+        : undefined) ??
+      undefendedBouts.find((b) => !pairedBoutIds.has(b.id)) ??
+      null
+    );
+  }, [isBcDefender, undefendedBouts, selectedBoutId, pairedBoutIds]);
+
+  const handleSelectBout = (boutId: string) => {
+    if (!isBcDefender) return;
+    if (pairedBoutIds.has(boutId)) {
+      setDefensePairs((prev) => prev.filter((p) => p.boutId !== boutId));
+    }
+    setSelectedBoutId(boutId);
+    cardSfx.playCardTap(true);
+  };
+
+  const comboHint = useMemo(() => {
+    if (room.phase !== 'playing') return null;
+    if (room.mode === 'baichu' && bc) {
+      if (bc.phase === 'inspect-hand' || bc.phase === 'draw-order' || bc.phase === 'choose-direction' || bc.phase === 'teammate-decision') {
+        return null;
+      }
+      if (bc.phase === 'taking') {
+        if (bc.defenderSeatIndex === myIdx) {
+          return { text: 'Bạn đang ôm bài · Chờ đồng đội & đối thủ gửi xong...', valid: null };
+        }
+        if (selectedCards.length >= 1) {
+          const check = canPileOnBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards);
+          return {
+            text: check.valid
+              ? `Hợp lệ · Bấm Gửi ôm${selectedCards.length > 1 ? ` (${selectedCards.length} lá)` : ''}!`
+              : check.reason ?? 'Phải chọn lá cùng cấp đang có trên bàn',
+            valid: check.valid,
+          };
+        }
+        return {
+          text: bc.pileOnDone.includes(myIdx)
+            ? 'Bạn đã chọn Không gửi · Đang chờ người khác'
+            : 'Chọn 1 hoặc nhiều lá cùng cấp để Gửi ôm, hoặc bấm Xong',
+          valid: null,
+        };
+      }
+      if (isBcDefender) {
+        if (undefendedBouts.length === 0) {
+          return { text: 'Bạn đã đỡ hết! Đang chờ phe tấn công...', valid: true };
+        }
+        if (defensePairs.length === 0) {
+          return {
+            text:
+              undefendedBouts.length > 1
+                ? `Bị tấn ${undefendedBouts.length} lá! Chọn lá trên sân rồi chọn bài đỡ cùng màu (hoặc Ôm bài)`
+                : 'Bạn đang bị tấn! Chọn lá đỡ hoặc bấm Ôm bài',
+            valid: null,
+          };
+        }
+        return {
+          text:
+            defensePairs.length === undefendedBouts.length
+              ? `Đã ghép đủ ${defensePairs.length}/${undefendedBouts.length} cặp màu · Bấm Đỡ bài!`
+              : `Đã ghép ${defensePairs.length}/${undefendedBouts.length} cặp · Chọn tiếp hoặc bấm Đỡ bài (${defensePairs.length})`,
+          valid: true,
+        };
+      }
+      if (isMyActiveAttack) {
+        if (selectedCards.length >= 1) {
+          const check = canAttackBaiChuCards(
+            selectedCards,
+            bc.bouts,
+            bc.pileOnCards,
+            defenderCardCount
+          );
+          return {
+            text: check.valid
+              ? `Hợp lệ · Tấn công ${selectedCards.length} lá!`
+              : check.reason ?? 'Bài tấn công chưa hợp lệ',
+            valid: check.valid,
+          };
+        }
+        if (bc.bouts.length > 0 && !canAttackerAddMore) {
+          return {
+            text:
+              bc.isOneVsOne || !canPassAttackToMate
+                ? 'Không còn lá cùng cấp — bấm «Kết thúc lượt» để bốc bài & đổi lượt'
+                : 'Không còn lá cùng cấp — bấm «Mời đồng đội» hoặc «Kết thúc lượt»',
+            valid: null,
+          };
+        }
+        return {
+          text:
+            bc.bouts.length === 0
+              ? `Chọn 1 hoặc nhiều lá cùng cấp để mở đợt (tối đa ${defenderCardCount} lá)${bc.isOneVsOne ? '' : ', hoặc Mời đồng đội'}`
+              : `Tấn thêm cùng cấp trên bàn (tối đa ${defenderCardCount} lá)${bc.isOneVsOne ? ' hoặc Kết thúc lượt' : ', Mời đồng đội hoặc Kết thúc lượt'}`,
+          valid: null,
+        };
+      }
+      if (isBcAttackerTeam) {
+        if (bc.bouts.some((b) => !b.defense)) {
+          return { text: 'Đợi đối thủ đỡ xong hoặc bấm Ôm bài...', valid: null };
+        }
+        const mateName = spotlightIdx !== null ? room.seats[spotlightIdx]?.name ?? 'Đồng đội' : 'Đồng đội';
+        return { text: `Đang tới lượt ${mateName} tấn hoặc chuyển lượt cho bạn...`, valid: null };
+      }
+      return { text: 'Đợi lượt tấn công / phòng thủ...', valid: null };
+    }
+
+    if (room.mode === 'phom') {
+      if (!phomAnalysis) return null;
+      const pts = calcPhomPoints(phomAnalysis.deadwood);
+      const turnOwner = room.turnSeatIndex !== null ? room.seats[room.turnSeatIndex]?.name : '';
+      const stepText = !isMyTurn
+        ? `Đợi lượt ${turnOwner}`
+        : room.phomPhase === 'draw'
+          ? 'Bốc Nọc hoặc Ăn bài'
+          : 'Chọn 1 lá rác để đánh';
+      return {
+        text: `${phomAnalysis.melds.length} Phỏm · ${pts} điểm lẻ · ${stepText}`,
+        valid: phomAnalysis.melds.length > 0 ? true : null,
+      };
+    }
+
+    if (selectedCards.length === 0) {
+      if (isMyTurn) {
+        return {
+          text:
+            room.currentTrick.length === 0
+              ? 'Lượt của bạn · Chọn bài đánh mở vòng'
+              : 'Lượt của bạn · Chọn bài lớn hơn hoặc Bỏ lượt',
+          valid: null,
+        };
+      }
+      const turnName = room.turnSeatIndex !== null ? room.seats[room.turnSeatIndex]?.name : '';
+      return turnName ? { text: `Đang tới lượt ${turnName}`, valid: null } : null;
+    }
+
+    const prev =
+      room.currentTrick.length > 0 && room.lastPlaySeatIndex !== myIdx ? room.currentTrick : null;
+    const res =
+      room.mode === 'tlmn' ? canBeatTlmn(selectedCards, prev) : canBeatSam(selectedCards, prev);
+    if (!res.combo) return { text: 'Bộ bài chưa hợp lệ', valid: false };
+    if (!res.valid) return { text: `${res.combo.label} · Chưa thắng được bài trên bàn`, valid: false };
+    return {
+      text: res.isChop ? `${res.combo.label} · CHẶT ĐƯỢC!` : `${res.combo.label} · Hợp lệ`,
+      valid: true,
+    };
+  }, [room, bc, spotlightIdx, isMyActiveAttack, canAttackerAddMore, canPassAttackToMate, isBcDefender, isBcAttackerTeam, defenderCardCount, undefendedBouts, defensePairs.length, isMyTurn, myIdx, phomAnalysis, selectedCards]);
+
+  const canPlaySelected = useMemo(() => {
+    if (room.mode === 'baichu' && bc) {
+      if (isBcDefender) {
+        return bc.phase === 'playing' && defensePairs.length > 0;
+      }
+      if (selectedCards.length === 0) return false;
+      if (bc.phase === 'taking' && isBcTakingParticipant) {
+        return canPileOnBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards).valid;
+      }
+      if (bc.phase !== 'playing') return false;
+      if (isMyActiveAttack) {
+        return canAttackBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards, defenderCardCount).valid;
+      }
+      return false;
+    }
+    if (!isMyTurn || room.samDecisionPending) return false;
+    if (room.mode === 'phom') return room.phomPhase === 'discard' && selectedCards.length === 1;
+    if (selectedCards.length === 0) return false;
+    const prev =
+      room.currentTrick.length > 0 && room.lastPlaySeatIndex !== myIdx ? room.currentTrick : null;
+    return room.mode === 'tlmn'
+      ? canBeatTlmn(selectedCards, prev).valid
+      : canBeatSam(selectedCards, prev).valid;
+  }, [isMyTurn, room, bc, isBcTakingParticipant, isBcDefender, isMyActiveAttack, defenderCardCount, defensePairs.length, myIdx, selectedCards]);
+
+  const canPass =
+    room.mode !== 'phom' &&
+    isMyTurn &&
+    !room.samDecisionPending &&
+    room.currentTrick.length > 0 &&
+    room.lastPlaySeatIndex !== myIdx;
+
+  /* ========================================================================
+   * SOCKET ACTION HANDLERS
+   * ====================================================================== */
+
+  const emitAck = (event: string, payload?: unknown) => {
+    cardSfx.unlock();
+    const cb = (res?: { ok?: boolean; error?: string }) => {
+      if (res && res.ok === false && res.error) onNotify(res.error);
+    };
+    if (payload !== undefined) socket.emit(event, payload, cb);
+    else socket.emit(event, cb);
+  };
+
+  const handleToggleMic = async () => {
+    cardSfx.unlock();
+    const mgr = voiceRef.current;
+    if (!mgr) return;
+
+    if (!mgr.isJoined()) {
+      const res = await mgr.joinVoice(socket);
+      if (!res.ok) {
+        onNotify(res.error);
+        return;
+      }
+      setVoiceJoined(true);
+      setMicMuted(false);
+      onNotify('Đã bật Mic thoại WebRTC trong phòng.');
+      return;
+    }
+
+    const nextMuted = !micMuted;
+    mgr.setMuted(nextMuted);
+    setMicMuted(nextMuted);
+  };
+
+  const handleSortHand = () => {
+    cardSfx.unlock();
+    cardSfx.playCardTap(true);
+    const nextGroup = !groupSort;
+    setGroupSort(nextGroup);
+    let sorted = myCards;
+    if (room.mode === 'tlmn') sorted = nextGroup ? sortTlmnByGroup(myCards) : sortTlmn(myCards);
+    else if (room.mode === 'sam') sorted = sortSam(myCards);
+    else if (room.mode === 'baichu') sorted = sortBaiChu(myCards, bc?.trumpSuit ?? null);
+    else {
+      const { melds, deadwood } = detectPhomSets(myCards);
+      sorted = [...melds.flat(), ...sortPhomBasic(deadwood)];
+    }
+    setCustomOrderIds(sorted.map((c) => c.id));
+  };
+
+  const handleHint = () => {
+    cardSfx.unlock();
+    if (room.mode === 'baichu' && bc && bc.trumpSuit) {
+      if (isBcDefender && undefendedBouts.length > 0) {
+        const pairs = pickBotBaiChuDefensePairs(myCards, undefendedBouts, bc.trumpSuit);
+        if (pairs.length > 0) {
+          setDefensePairs(pairs);
+          setSelectedBoutId(null);
+          cardSfx.playCardTap(true);
+        }
+        return;
+      }
+      let suggested: typeof myCards = [];
+      if (bc.phase === 'taking' && isBcTakingParticipant) {
+        suggested = pickBotBaiChuPileOnWave(
+          myCards,
+          bc.bouts,
+          bc.pileOnCards,
+          bc.trumpSuit,
+          bc.defenderSeatIndex !== null && getTeamId(myIdx) === getTeamId(bc.defenderSeatIndex)
+        );
+      } else if (isMyActiveAttack) {
+        suggested = pickBotBaiChuAttackWave(
+          myCards,
+          bc.bouts,
+          bc.pileOnCards,
+          bc.trumpSuit,
+          defenderCardCount
+        );
+      }
+      if (suggested.length > 0) {
+        setSelectedIds(new Set(suggested.map((c) => c.id)));
+        cardSfx.playCardTap(true);
+      }
+      return;
+    }
+    if (room.mode === 'phom') {
+      const discard = pickBotPhomDiscard(myCards, seatBottom?.eatenIds ?? []);
+      if (discard) {
+        setSelectedIds(new Set([discard.id]));
+        cardSfx.playCardTap(true);
+      }
+      return;
+    }
+    if (room.mode !== 'tlmn' && room.mode !== 'sam') return;
+    const prev =
+      room.currentTrick.length > 0 && room.lastPlaySeatIndex !== myIdx ? room.currentTrick : null;
+    const suggestion = pickBotMove(myCards, prev, room.mode);
+    if (suggestion) {
+      setSelectedIds(new Set(suggestion.map((c) => c.id)));
+      cardSfx.playCardTap(true);
+    } else if (canPass) {
+      emitAck('game:pass');
+    }
+  };
+
+  const handlePlay = () => {
+    if (!canPlaySelected) return;
+    if (room.mode === 'baichu' && bc) {
+      if (isBcDefender && defensePairs.length > 0) {
+        emitAck('baichu:defend', { defenses: defensePairs });
+        setDefensePairs([]);
+        setSelectedBoutId(null);
+        return;
+      }
+      const cardIds = selectedCards.map((c) => c.id);
+      if (bc.phase === 'taking' && isBcTakingParticipant) {
+        emitAck('baichu:pile-on', { cardIds });
+      } else if (isMyActiveAttack) {
+        emitAck('baichu:attack', { cardIds });
+      }
+      setSelectedIds(new Set());
+      return;
+    }
+    if (room.mode === 'phom') {
+      emitAck('phom:discard', { cardId: selectedCards[0].id });
+      setSelectedIds(new Set());
+      return;
+    }
+    emitAck('game:play', { cardIds: selectedCards.map((c) => c.id) });
+    setSelectedIds(new Set());
+  };
+
+  const toSeatDisplay = (s: ClientSeatView | null, teamBadge?: { label: string; tone: 'ally' | 'enemy' | 'done' }) =>
+    s
+      ? {
+          name: s.name,
+          initials: s.initials,
+          accent: s.accent,
+          score: s.score,
+          cardCount: s.cardCount,
+          passed: s.passed,
+          declaredSam: s.declaredSam,
+          isSpeaking: s.isSpeaking,
+          isBot: s.isBot,
+          isHost: s.isHost,
+          isReady: s.isReady,
+          connected: s.connected,
+          voiceJoined: s.voiceJoined,
+          micMuted: s.micMuted,
+          teamBadge,
+        }
+      : null;
+
+  const getTeamBadge = (seatIdx: number, tone: 'ally' | 'enemy') => {
+    if (room.mode !== 'baichu') return undefined;
+    const rankPos = bc?.finishOrder.indexOf(seatIdx) ?? -1;
+    if (rankPos !== -1) {
+      return { label: `Về #${rankPos + 1}`, tone: 'done' as const };
+    }
+    if (bc?.isOneVsOne) {
+      return { label: 'Đối thủ', tone: 'enemy' as const };
+    }
+    return { label: tone === 'ally' ? 'Đồng đội' : 'Đối thủ', tone };
+  };
+
+  const bottomEvaluation = useMemo(() => {
+    if (room.mode === 'tlmn') return evaluateTlmnCombo(selectedCards);
+    if (room.mode === 'sam') return evaluateSamCombo(selectedCards);
+    return null;
+  }, [room.mode, selectedCards]);
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/?room=${room.code}`);
+      onNotify(`Đã chép link mời phòng ${room.code}`);
+    } catch {
+      onNotify(`Mã phòng: ${room.code}`);
+    }
+  };
+
+  return (
+    <LayoutGroup>
+      <div className={`app-shell theme-${theme} relative flex flex-col overflow-hidden bg-[#06090f]`}>
+        <FxCanvas fxEvent={visibleFx} />
+        <MobileLandscapeGuard
+          dismissed={portraitDismissed}
+          onDismiss={() => setPortraitDismissed(true)}
+        />
+        <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(229,190,103,0.08),transparent_65%)]" />
+
+        <TopBar
+          mode={room.mode}
+          theme={theme}
+          fourColor={fourColor}
+          sfxMuted={sfxMuted}
+          micEnabled={voiceJoined && !micMuted}
+          online={{
+            roomCode: room.code,
+            unreadChat,
+            voiceJoined,
+            micMuted,
+            onLeaveRoom: () => {
+              voiceRef.current?.leaveVoice();
+              onLeaveRoom();
+            },
+            onToggleChat: () => {
+              setChatOpen((v) => !v);
+              setUnreadChat(0);
+            },
+            onCopyCode: () => void handleCopyCode(),
+          }}
+          onToggleMic={() => void handleToggleMic()}
+          onToggleSfx={onToggleSfx}
+          onChangeTheme={onChangeTheme}
+          onToggleFourColor={onToggleFourColor}
+          onNotify={onNotify}
+        />
+
+        <motion.main
+          key={shakeSeq}
+          animate={shakeSeq > 0 ? { x: [0, -4, 4, -2, 2, 0], y: [0, 3, -3, 1, 0] } : { x: 0, y: 0 }}
+          transition={{ duration: 0.2 }}
+          className="relative mx-auto my-1.5 flex w-[calc(100%-12px)] max-w-[1160px] flex-1 flex-col justify-between overflow-hidden rounded-[28px] sm:my-2.5 sm:w-[calc(100%-28px)] sm:rounded-[48px] mland:my-1 mland:w-[calc(100%-12px)] mland:rounded-[30px] table-rail-rim felt-table"
+        >
+          <div className="felt-weave pointer-events-none absolute inset-0" />
+          <div className="table-inner-stitch pointer-events-none absolute inset-2.5 rounded-[20px] sm:inset-4 sm:rounded-[38px] mland:inset-1.5 mland:rounded-[24px]" />
+
+          {/* Optional Turn Countdown Pill (when host sets turn timer) */}
+          {turnSecondsLeft !== null && room.phase === 'playing' && (
+            <div
+              className={`pointer-events-none absolute right-3 top-2.5 z-20 flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold shadow backdrop-blur-md mland:right-2.5 mland:top-1.5 mland:text-[10px] ${
+                turnSecondsLeft <= 5
+                  ? 'animate-pulse border-rose-400/80 bg-rose-950/90 text-rose-200'
+                  : 'border-amber-300/50 bg-black/65 text-amber-200'
+              }`}
+            >
+              <Clock className="h-3 w-3" />
+              <span>{turnSecondsLeft}s</span>
+            </div>
+          )}
+
+          {/* TOP SEAT */}
+          <div className="relative z-10 flex w-full justify-center pt-2 sm:pt-3 mland:pt-1">
+            {(room.phase === 'waiting' || seatTop) && (
+              <OpponentSeat
+                seat={toSeatDisplay(seatTop, getTeamBadge((myIdx + 2) % 4, 'ally'))}
+                isTurn={room.phase === 'playing' && room.turnSeatIndex === (myIdx + 2) % 4}
+                isWaiting={room.phase === 'waiting'}
+                mode={room.mode}
+                micEnabled={Boolean(seatTop?.voiceJoined)}
+                layoutPosition="top"
+                canRemoveBot={isHost && room.phase === 'waiting'}
+                onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 2) % 4 })}
+              />
+            )}
+          </div>
+
+          {/* MIDDLE BAND */}
+          <div className="relative z-10 flex flex-1 items-center justify-between px-1.5 sm:px-5">
+            <div className="shrink-0">
+              {(room.phase === 'waiting' || seatLeft) && (
+                <OpponentSeat
+                  seat={toSeatDisplay(seatLeft, getTeamBadge((myIdx + 3) % 4, 'enemy'))}
+                  isTurn={room.phase === 'playing' && room.turnSeatIndex === (myIdx + 3) % 4}
+                  isWaiting={room.phase === 'waiting'}
+                  mode={room.mode}
+                  micEnabled={Boolean(seatLeft?.voiceJoined)}
+                  layoutPosition="left"
+                  canRemoveBot={isHost && room.phase === 'waiting'}
+                  onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 3) % 4 })}
+                />
+              )}
+            </div>
+
+            <div className="flex h-full min-w-0 flex-1 items-center justify-center px-1 sm:px-4">
+              {room.phase === 'waiting' ? (
+                <WaitingRoomOverlay
+                  room={room}
+                  isHost={isHost}
+                  myReady={Boolean(seatBottom?.isReady)}
+                  onSetMode={(m: GameMode) => emitAck('room:set-mode', { mode: m })}
+                  onSetTimeSettings={(timeSettings) =>
+                    emitAck('room:set-settings', { timeSettings })
+                  }
+                  onToggleReady={() => emitAck('room:ready')}
+                  onAddBot={() => emitAck('room:add-bot')}
+                  onStartGame={() => emitAck('room:start')}
+                />
+              ) : room.mode === 'baichu' && bc ? (
+                <BaiChuCenter
+                  baiChu={bc}
+                  mySeatIndex={myIdx}
+                  nocCount={room.nocCount}
+                  roundKey={room.roundKey}
+                  fourColor={fourColor}
+                  seatNames={room.seats.map((s) => s?.name ?? null)}
+                  selectedBoutId={activeTargetBout?.id ?? null}
+                  boutPairMap={isBcDefender ? boutPairMap : undefined}
+                  fxEvent={visibleFx}
+                  onSelectBout={handleSelectBout}
+                  onReadyDraw={() => emitAck('baichu:ready-draw')}
+                  onPickDraw={(num) => emitAck('baichu:pick-draw', { number: num })}
+                  onChooseDirection={(dir) => emitAck('baichu:choose-dir', { direction: dir })}
+                  onCedeToTeammate={() => emitAck('baichu:cede-first')}
+                  onTeammateChoice={(choice) => emitAck('baichu:teammate-choice', { choice })}
+                />
+              ) : (
+                <TableCenter
+                  mode={room.mode}
+                  roundKey={room.roundKey}
+                  fourColor={fourColor}
+                  currentTrick={room.currentTrick}
+                  previousTrick={room.previousTrick}
+                  lastPlayerName={
+                    room.lastPlaySeatIndex !== null
+                      ? room.seats[room.lastPlaySeatIndex]?.name ?? null
+                      : null
+                  }
+                  nocCount={room.nocCount}
+                  phomPhase={room.phomPhase}
+                  phomDiscards={{
+                    top: seatTop?.discards ?? [],
+                    left: upstreamSeat?.discards ?? [],
+                    right: seatRight?.discards ?? [],
+                    bottom: seatBottom?.discards ?? [],
+                    bottomMelds: seatBottom?.melds ?? [],
+                    leftLabel: upstreamSeat ? upstreamSeat.name : 'Cửa trên',
+                  }}
+                  canEatLeft={canEatUpstream}
+                  onDrawNoc={() => emitAck('phom:draw')}
+                  onEatLeft={() => emitAck('phom:eat')}
+                  fxEvent={visibleFx}
+                />
+              )}
+            </div>
+
+            <div className="shrink-0">
+              {(room.phase === 'waiting' || seatRight) && (
+                <OpponentSeat
+                  seat={toSeatDisplay(seatRight, getTeamBadge((myIdx + 1) % 4, 'enemy'))}
+                  isTurn={room.phase === 'playing' && room.turnSeatIndex === (myIdx + 1) % 4}
+                  isWaiting={room.phase === 'waiting'}
+                  mode={room.mode}
+                  micEnabled={Boolean(seatRight?.voiceJoined)}
+                  layoutPosition="right"
+                  canRemoveBot={isHost && room.phase === 'waiting'}
+                  onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 1) % 4 })}
+                />
+              )}
+            </div>
+          </div>
+
+          {/* SAM DECISION PROMPT */}
+          <AnimatePresence>
+            {room.phase === 'playing' &&
+              room.mode === 'sam' &&
+              room.samDecisionPending &&
+              !room.samDeclinedIds.includes(user.id) && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 8 }}
+                  className="relative z-20 mx-auto mb-1 flex items-center gap-2 rounded-full border border-amber-300/60 bg-[#180d0c]/90 px-3 py-1.5 shadow-xl backdrop-blur-md"
+                >
+                  <span className="text-[11px] font-semibold text-amber-100 sm:text-xs">
+                    Xin Sâm đánh trước?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => emitAck('game:sam-decision', { declare: true })}
+                    className="interactive-btn rounded-full bg-gradient-to-r from-rose-500 to-amber-500 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white shadow"
+                  >
+                    Báo Sâm!
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => emitAck('game:sam-decision', { declare: false })}
+                    className="interactive-btn rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-stone-200"
+                  >
+                    Không
+                  </button>
+                </motion.div>
+              )}
+          </AnimatePresence>
+
+          <DrawRevealOverlay
+            activeReveal={activeReveal}
+            fourColor={fourColor}
+            onSkip={skipReveal}
+          />
+
+          {/* BOTTOM HAND */}
+          <div className="relative z-20 flex flex-col items-center pb-1.5 sm:pb-3 mland:pb-0.5">
+            {room.phase !== 'waiting' && myCards.length > 0 && (
+              <PlayerHand
+                cards={visibleMyCards}
+                selectedIds={selectedIds}
+                cardPairMap={isBcDefender ? cardPairMap : undefined}
+                disableScrub={isBcDefender}
+                meldCardIds={phomAnalysis?.meldCardIds}
+                mode={room.mode}
+                trumpSuit={bc?.trumpSuit ?? null}
+                fourColor={fourColor}
+                roundKey={room.roundKey}
+                dealing={dealing}
+                freshCardIds={freshGlowIds}
+                lastActionType={bc?.lastActionType ?? null}
+                canFlickPlay={canPlaySelected}
+                comboHint={comboHint}
+                onToggleCard={(cardId) => {
+                  if (room.mode === 'baichu' && isBcDefender && bc?.trumpSuit) {
+                    const card = myCards.find((c) => c.id === cardId);
+                    if (!card) return;
+                    const res = toggleDefensePairForCard(
+                      defensePairs,
+                      card,
+                      activeTargetBout?.id ?? null,
+                      undefendedBouts,
+                      bc.trumpSuit
+                    );
+                    setDefensePairs(res.nextPairs);
+                    setSelectedBoutId(res.nextTargetBoutId);
+                    cardSfx.playCardTap(res.selected);
+                    if (res.error) onNotify(res.error);
+                    return;
+                  }
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    const willSelect = !next.has(cardId);
+                    if (willSelect) next.add(cardId);
+                    else next.delete(cardId);
+                    cardSfx.playCardTap(willSelect);
+                    return next;
+                  });
+                }}
+                onSetSelection={setSelectedIds}
+                onFlickPlay={handlePlay}
+              />
+            )}
+          </div>
+        </motion.main>
+
+        {/* BOTTOM ACTION DOCK */}
+        <footer className="relative z-30 mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 sm:px-5 sm:pb-3 mland:px-3 mland:pb-1 mland:pt-0">
+          {/* Local Player Seat Badge */}
+          <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/50 px-2.5 py-1.5 backdrop-blur-md sm:px-3 mland:py-1">
+            <div
+              className="relative flex h-7 w-7 items-center justify-center rounded-full border border-amber-300/70 text-[10px] font-extrabold text-white mland:h-6 mland:w-6"
+              style={{ background: seatBottom?.accent || user.accent }}
+            >
+              {seatBottom?.initials || user.initials}
+              {isHost && (
+                <Crown className="absolute -left-1 -top-1 h-3 w-3 rounded-full bg-amber-400 p-[1px] text-stone-950" />
+              )}
+              {voiceJoined && !micMuted && seatBottom?.isSpeaking && (
+                <span className="voice-halo pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-400" />
+              )}
+            </div>
+            <div className="leading-tight">
+              <div className="flex items-center gap-1 text-[11px] font-bold text-stone-100 sm:text-xs mland:text-[10px]">
+                <span className="max-w-[78px] truncate sm:max-w-[120px]">{user.displayName}</span>
+                {voiceJoined && (micMuted ? <MicOff className="h-3 w-3 text-rose-400" /> : <Mic className="h-3 w-3 text-emerald-400" />)}
+              </div>
+              <p className="text-[10px] font-semibold text-amber-300 mland:text-[9px]">
+                {(seatBottom?.score ?? user.score).toLocaleString('vi-VN')} đ
+              </p>
+            </div>
+          </div>
+
+          {room.phase === 'playing' && (
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5 sm:gap-2 mland:gap-1.5">
+              <button
+                type="button"
+                onClick={handleSortHand}
+                aria-label="Xếp bài"
+                className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-stone-100 backdrop-blur-md mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
+              >
+                <ArrowUpDown className="h-3.5 w-3.5 text-amber-300" />
+                <span className="hidden sm:inline">Xếp bài</span>
+              </button>
+
+              {(selectedIds.size > 0 || defensePairs.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                    setDefensePairs([]);
+                  }}
+                  aria-label="Bỏ chọn"
+                  className="interactive-btn flex min-h-[42px] items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2.5 py-2 text-xs font-semibold text-stone-300 mland:min-h-[34px] mland:py-1"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleHint}
+                disabled={
+                  room.mode === 'baichu'
+                    ? !(isMyActiveAttack || isBcDefender || isBcTakingParticipant)
+                    : !isMyTurn
+                }
+                aria-label="Gợi ý"
+                className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 disabled:opacity-40 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
+              >
+                <Lightbulb className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Gợi ý</span>
+              </button>
+
+              {room.mode === 'baichu' && bc ? (
+                <>
+                  {isBcDefender && bc.bouts.some((b) => !b.defense) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => emitAck('baichu:take')}
+                        className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                      >
+                        <Hand className="h-3.5 w-3.5" />
+                        <span>Ôm bài</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handlePlay}
+                        disabled={!canPlaySelected}
+                        className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                      >
+                        <Shield className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                        <span>
+                          {defensePairs.length > 1 ? `Đỡ bài (${defensePairs.length})` : 'Đỡ bài'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+
+                  {isMyActiveAttack && (
+                    <>
+                      {canPassAttackToMate && (
+                        <button
+                          type="button"
+                          onClick={() => emitAck('baichu:pass-attack')}
+                          className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          <span>Mời đồng đội</span>
+                        </button>
+                      )}
+
+                      {bc.bouts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => emitAck('baichu:done-attack')}
+                          className={`interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px] ${
+                            !canAttackerAddMore
+                              ? 'animate-pulse border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 text-stone-950 shadow-[0_0_18px_rgba(16,185,129,0.45)]'
+                              : 'border-stone-400/35 bg-stone-800/85 text-stone-200'
+                          }`}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Kết thúc lượt</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handlePlay}
+                        disabled={!canPlaySelected}
+                        className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                      >
+                        <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                        <span>
+                          {selectedCards.length > 1 ? `Tấn công (${selectedCards.length})` : 'Tấn công'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+
+                  {isBcTakingParticipant && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handlePlay}
+                        disabled={!canPlaySelected}
+                        className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3.5 mland:py-1 mland:text-[11px]"
+                      >
+                        <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
+                        <span>
+                          {selectedCards.length > 1 ? `Gửi ôm (${selectedCards.length})` : 'Gửi ôm'}
+                        </span>
+                      </button>
+
+                      {!bc.pileOnDone.includes(myIdx) && (
+                        <button
+                          type="button"
+                          onClick={() => emitAck('baichu:done-pile')}
+                          className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Xong</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : room.mode !== 'phom' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => emitAck('game:pass')}
+                    disabled={!canPass}
+                    className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-stone-400/30 bg-stone-800/80 px-3 py-2 text-xs font-bold text-stone-200 disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                    <span>Bỏ lượt</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePlay}
+                    disabled={!canPlaySelected}
+                    className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] via-[#e5be67] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase tracking-wide text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                  >
+                    <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
+                    <span>
+                      {bottomEvaluation && canPlaySelected
+                        ? `Đánh ${bottomEvaluation.label}`
+                        : 'Đánh bài'}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  {isMyTurn && room.phomPhase === 'draw' && (
+                    <button
+                      type="button"
+                      onClick={() => emitAck('phom:draw')}
+                      disabled={room.nocCount === 0}
+                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3.5 mland:py-1 mland:text-[11px]"
+                    >
+                      <Hand className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                      <span>Bốc Nọc ({room.nocCount})</span>
+                    </button>
+                  )}
+
+                  {isMyTurn && room.phomPhase === 'discard' && (
+                    <button
+                      type="button"
+                      onClick={handlePlay}
+                      disabled={!canPlaySelected}
+                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3.5 mland:py-1 mland:text-[11px]"
+                    >
+                      <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
+                      <span>Đánh 1 lá rác</span>
+                    </button>
+                  )}
+
+                  {phomAnalysis && phomAnalysis.melds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => emitAck('phom:meld')}
+                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg mland:min-h-[34px] mland:px-3.5 mland:py-1 mland:text-[11px]"
+                    >
+                      <Check className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                      <span>Hạ Phỏm ({phomAnalysis.melds.length})</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </footer>
+
+        {/* IN-ROOM CHAT DRAWER */}
+        <RoomChatDrawer
+          open={chatOpen}
+          messages={room.chat}
+          myPlayerId={user.id}
+          onClose={() => setChatOpen(false)}
+          onSend={(text) => socket.emit('room:chat', { text })}
+        />
+
+        {/* ROUND ENDED SUMMARY MODAL */}
+        <AnimatePresence>
+          {room.phase === 'ended' && room.winner && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+            >
+              <motion.div
+                initial={{ scale: 0.9, opacity: 0, y: 12 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.94, opacity: 0 }}
+                className="w-full max-w-sm rounded-3xl border border-amber-300/60 bg-gradient-to-b from-[#172133] to-[#0b101b] p-6 text-center shadow-2xl"
+              >
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15 text-amber-300">
+                  <Award className="h-7 w-7" />
+                </div>
+                <h2 className="font-display mt-3 text-2xl font-bold text-amber-200">
+                  {room.winner.seatIndex === myIdx ? 'Bạn Thắng Ván!' : `${room.winner.name} Nhất!`}
+                </h2>
+                <p className="mt-1 text-xs font-medium text-stone-300">{room.winner.reason}</p>
+
+                {room.winner.standings && (
+                  <div className="mt-4 space-y-1.5 rounded-2xl border border-white/10 bg-black/35 p-3 text-left text-xs">
+                    {room.winner.standings.map((st, idx) => (
+                      <div key={idx} className="flex items-center justify-between">
+                        <span className="font-semibold text-stone-100">{st.name}</span>
+                        <span
+                          className={`font-bold ${
+                            st.delta >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {st.delta >= 0 ? `+${st.delta.toLocaleString('vi-VN')}` : st.delta.toLocaleString('vi-VN')} đ
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-5 flex flex-col gap-2">
+                  {isHost ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => emitAck('room:start')}
+                        className="interactive-btn flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-stone-950 shadow-lg"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        <span>Chia Ván Mới</span>
+                      </button>
+
+                      <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
+                        {(['tlmn', 'sam', 'phom', 'baichu'] as GameMode[]).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => emitAck('room:set-mode', { mode: m })}
+                            className={`interactive-btn rounded-xl border py-1.5 text-[11px] font-bold ${
+                              room.mode === m
+                                ? 'border-amber-300 bg-amber-400/20 text-amber-200'
+                                : 'border-white/10 bg-white/5 text-stone-300'
+                            }`}
+                          >
+                            {m === 'tlmn'
+                              ? 'Tiến Lên'
+                              : m === 'sam'
+                                ? 'Sâm Lốc'
+                                : m === 'phom'
+                                  ? 'Phỏm'
+                                  : 'Bài Chủ'}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => emitAck('room:ready')}
+                      className={`interactive-btn flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider shadow-lg ${
+                        seatBottom?.isReady
+                          ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                          : 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
+                      }`}
+                    >
+                      <Check className="h-4 w-4" />
+                      <span>{seatBottom?.isReady ? 'Đã Sẵn Sàng Ván Sau' : 'Sẵn Sàng Ván Sau'}</span>
+                    </button>
+                  )}
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </LayoutGroup>
+  );
+}

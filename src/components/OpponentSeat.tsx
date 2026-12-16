@@ -1,0 +1,293 @@
+import { motion } from 'motion/react';
+import { Bot, Check, Crown, Mic, MicOff, UserPlus, WifiOff, X } from 'lucide-react';
+import type { GameMode } from '../types/card';
+import { CardBackPattern } from './PlayingCard';
+
+export interface SeatDisplayData {
+  name: string;
+  initials: string;
+  accent: string;
+  score: number;
+  cardCount: number;
+  passed: boolean;
+  declaredSam: boolean;
+  isSpeaking: boolean;
+  isBot?: boolean;
+  isHost?: boolean;
+  isReady?: boolean;
+  connected?: boolean;
+  voiceJoined?: boolean;
+  micMuted?: boolean;
+  teamBadge?: { label: string; tone: 'ally' | 'enemy' | 'done' };
+}
+
+interface OpponentSeatProps {
+  seat: SeatDisplayData | null;
+  isTurn: boolean;
+  isWaiting?: boolean;
+  mode: GameMode;
+  micEnabled: boolean;
+  layoutPosition: 'top' | 'left' | 'right';
+  canRemoveBot?: boolean;
+  onRemoveBot?: () => void;
+}
+
+export function OpponentSeat({
+  seat,
+  isTurn,
+  isWaiting = false,
+  mode,
+  micEnabled,
+  layoutPosition,
+  canRemoveBot = false,
+  onRemoveBot,
+}: OpponentSeatProps) {
+  if (!seat) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/15 bg-black/20 px-3 py-2 text-center backdrop-blur-sm mland:px-2 mland:py-1">
+        <UserPlus className="h-4 w-4 text-amber-200/45 mland:h-3.5 mland:w-3.5" />
+        <span className="mt-0.5 text-[10px] font-semibold text-stone-300/60 mland:text-[9px]">Ghế trống</span>
+      </div>
+    );
+  }
+
+  const cardCount = seat.cardCount;
+  const fanPreviewCount = Math.min(5, Math.max(0, cardCount));
+  const isLowOne = !isWaiting && mode === 'sam' && cardCount === 1;
+  const showMicBadge = micEnabled || seat.voiceJoined;
+  const isDisconnected = seat.connected === false;
+
+  // Graduated border & badge warning colors for remaining cards
+  // >8: progressively yellow/amber | 6..8: safe green | <6: progressively red
+  const cardCountStyle =
+    cardCount <= 2
+      ? {
+          cardBorder:
+            'border-red-500 ring-1 ring-red-500/80 shadow-[0_0_12px_rgba(239,68,68,0.65)]',
+          badge:
+            'border-red-300 bg-red-600 text-white animate-pulse shadow-[0_0_10px_rgba(239,68,68,0.75)]',
+        }
+      : cardCount <= 4
+        ? {
+            cardBorder: 'border-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.45)]',
+            badge: 'border-rose-300/90 bg-rose-600 text-white',
+          }
+        : cardCount <= 5
+          ? {
+              cardBorder: 'border-rose-400/90',
+              badge: 'border-rose-300/80 bg-rose-500/95 text-white',
+            }
+          : cardCount <= 8
+            ? {
+                cardBorder: 'border-emerald-400/90',
+                badge: 'border-emerald-300/80 bg-emerald-600/95 text-emerald-50',
+              }
+            : cardCount <= 10
+              ? {
+                  cardBorder: 'border-yellow-300/90',
+                  badge: 'border-yellow-200 bg-yellow-400 text-stone-950',
+                }
+              : cardCount <= 13
+                ? {
+                    cardBorder:
+                      'border-amber-400 ring-1 ring-amber-400/60 shadow-[0_0_8px_rgba(251,191,36,0.45)]',
+                    badge: 'border-amber-200 bg-amber-400 text-stone-950',
+                  }
+                : {
+                    cardBorder:
+                      'border-amber-300 ring-2 ring-amber-400/85 shadow-[0_0_12px_rgba(251,191,36,0.65)]',
+                    badge:
+                      'border-amber-100 bg-amber-300 font-black text-stone-950 shadow-[0_0_10px_rgba(251,191,36,0.65)]',
+                  };
+
+  return (
+    <div
+      className={`relative flex items-center gap-2 sm:gap-3 mland:flex-row mland:gap-1.5 ${
+        layoutPosition === 'top'
+          ? 'flex-row'
+          : layoutPosition === 'left'
+            ? 'flex-col sm:flex-row'
+            : 'flex-col sm:flex-row-reverse mland:flex-row-reverse'
+      }`}
+    >
+      {/* Avatar + Active Turn Ring + Voice Speaking Halo */}
+      <div className="relative flex flex-col items-center">
+        <div className="relative flex h-11 w-11 items-center justify-center sm:h-13 sm:w-13 mland:h-8 mland:w-8">
+          {showMicBadge && seat.isSpeaking && !seat.micMuted && (
+            <span className="voice-halo pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-400/80" />
+          )}
+
+          {/* Turn Timer SVG Ring */}
+          <svg className="pointer-events-none absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 48 48">
+            <circle
+              cx="24"
+              cy="24"
+              r="21.5"
+              fill="none"
+              stroke="rgba(255,255,255,0.12)"
+              strokeWidth="2.5"
+            />
+            {isTurn && (
+              <motion.circle
+                cx="24"
+                cy="24"
+                r="21.5"
+                fill="none"
+                stroke="#f4d47c"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray="135"
+                initial={{ strokeDashoffset: 0 }}
+                animate={{ strokeDashoffset: 135 }}
+                transition={{ duration: 15, ease: 'linear' }}
+              />
+            )}
+          </svg>
+
+          <div
+            className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs font-bold tracking-wide text-white shadow-lg transition-transform duration-200 sm:h-11 sm:w-11 sm:text-sm mland:h-7 mland:w-7 mland:text-[10px] ${
+              isTurn
+                ? 'scale-105 border-[#f4d47c] shadow-[0_0_16px_rgba(244,212,124,0.45)]'
+                : 'border-white/20'
+            } ${isDisconnected ? 'opacity-50' : ''}`}
+            style={{ background: seat.accent }}
+          >
+            {seat.initials}
+          </div>
+
+          {/* Host Crown or Bot Icon */}
+          {seat.isHost && (
+            <span
+              title="Chủ bàn"
+              className="absolute -left-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-stone-900 bg-amber-400 text-stone-950 shadow"
+            >
+              <Crown className="h-2.5 w-2.5" />
+            </span>
+          )}
+          {seat.isBot && !seat.isHost && (
+            <span
+              title="Người máy"
+              className="absolute -left-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-stone-900 bg-sky-500 text-white shadow"
+            >
+              <Bot className="h-2.5 w-2.5" />
+            </span>
+          )}
+
+          {/* Remove Bot Button for Host in Waiting Room */}
+          {canRemoveBot && seat.isBot && onRemoveBot && (
+            <button
+              type="button"
+              onClick={onRemoveBot}
+              title="Gỡ Bot"
+              aria-label="Gỡ Bot"
+              className="interactive-btn absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full border border-stone-900 bg-rose-600 text-white shadow"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+
+          {/* Mic badge */}
+          {showMicBadge && !seat.isBot && (
+            <span
+              className={`absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-stone-900 shadow ${
+                seat.micMuted
+                  ? 'bg-rose-900 text-rose-200'
+                  : seat.isSpeaking
+                    ? 'bg-emerald-500 text-stone-950'
+                    : 'bg-stone-800 text-emerald-300'
+              }`}
+            >
+              {seat.micMuted ? <MicOff className="h-2.5 w-2.5" /> : <Mic className="h-2.5 w-2.5" />}
+            </span>
+          )}
+        </div>
+
+        {/* Name & Score Pill */}
+        <div className="mt-1 flex flex-col items-center rounded-lg border border-white/10 bg-black/45 px-2 py-0.5 backdrop-blur-md mland:mt-0.5 mland:px-1.5 mland:py-0">
+          <span className="max-w-[74px] truncate text-[10px] font-semibold text-stone-100 sm:max-w-[96px] sm:text-xs mland:max-w-[72px] mland:text-[9px]">
+            {seat.name}
+          </span>
+          <span className="text-[9px] font-medium text-amber-300/85 sm:text-[10px] mland:text-[8px]">
+            {seat.score.toLocaleString('vi-VN')} đ
+          </span>
+        </div>
+
+        {seat.teamBadge && (
+          <span
+            className={`mt-0.5 rounded-full border px-1.5 py-[1px] text-[8px] font-extrabold uppercase tracking-wider sm:text-[9px] ${
+              seat.teamBadge.tone === 'ally'
+                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                : seat.teamBadge.tone === 'done'
+                  ? 'border-amber-300/70 bg-amber-400 text-stone-950'
+                  : 'border-rose-400/40 bg-rose-500/20 text-rose-200'
+            }`}
+          >
+            {seat.teamBadge.label}
+          </span>
+        )}
+
+        {/* Status Badges */}
+        {isDisconnected && (
+          <span className="mt-1 flex items-center gap-0.5 rounded-full border border-rose-400/50 bg-rose-950/90 px-2 py-0.5 text-[9px] font-bold text-rose-200">
+            <WifiOff className="h-2.5 w-2.5" /> Mất mạng
+          </span>
+        )}
+        {isWaiting && !isDisconnected && !seat.isHost && (
+          <span
+            className={`mt-1 flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[9px] font-bold ${
+              seat.isReady
+                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                : 'border-white/15 bg-black/45 text-stone-400'
+            }`}
+          >
+            {seat.isReady && <Check className="h-2.5 w-2.5" />}
+            {seat.isReady ? 'Sẵn sàng' : 'Đang đợi'}
+          </span>
+        )}
+        {!isWaiting && seat.passed && (
+          <span className="mt-1 rounded-full border border-stone-500/40 bg-stone-900/85 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-stone-300">
+            Bỏ lượt
+          </span>
+        )}
+        {!isWaiting && seat.declaredSam && (
+          <span className="mt-1 rounded-full border border-rose-400/70 bg-rose-600/90 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white shadow">
+            Xin Sâm!
+          </span>
+        )}
+        {isLowOne && (
+          <span className="mt-1 animate-pulse rounded-full border border-amber-300 bg-rose-700 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-100 shadow">
+            Báo 1 lá!
+          </span>
+        )}
+      </div>
+
+      {/* Compact Fanned Card-Back Stack (only when cards > 0) */}
+      {cardCount > 0 && (
+        <div className="relative flex items-center justify-center">
+          <div className="relative h-[40px] w-[42px] sm:h-[52px] sm:w-[54px] mland:h-[30px] mland:w-[34px]">
+            {Array.from({ length: fanPreviewCount }).map((_, idx) => {
+              const offset = idx - (fanPreviewCount - 1) / 2;
+              return (
+                <div
+                  key={idx}
+                  className={`absolute left-1/2 top-0 aspect-[5/7] w-[26px] overflow-hidden rounded-[4px] border-[1.5px] shadow-md transition-colors duration-200 sm:w-[34px] sm:rounded-[5px] mland:w-[20px] ${cardCountStyle.cardBorder}`}
+                  style={{
+                    transform: `translateX(calc(-50% + ${offset * 4}px)) rotate(${offset * 6}deg)`,
+                    transformOrigin: 'bottom center',
+                  }}
+                >
+                  <CardBackPattern />
+                </div>
+              );
+            })}
+            <div
+              className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded-full border px-1.5 py-[1px] text-[10px] font-extrabold shadow-md transition-colors duration-200 mland:text-[9px] ${cardCountStyle.badge}`}
+            >
+              {cardCount}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

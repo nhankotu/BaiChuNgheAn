@@ -1,0 +1,604 @@
+import { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Clock,
+  Crown,
+  Eye,
+  Layers,
+  Shuffle,
+  Sparkles,
+  Swords,
+  Users,
+} from 'lucide-react';
+import type { FxBurst, Suit } from '../types/card';
+import type { BaiChuClientState } from '../types/multiplayer';
+import { getSuitSymbol } from '../engine/deck';
+import { getSuitLabelVi, getTeamId, type DefensePairVisual } from '../engine/baiChu';
+import { CardBackPattern, PlayingCard } from './PlayingCard';
+
+interface BaiChuCenterProps {
+  baiChu: BaiChuClientState;
+  mySeatIndex: number;
+  nocCount: number;
+  roundKey: number;
+  fourColor: boolean;
+  seatNames: (string | null)[];
+  selectedBoutId: string | null;
+  boutPairMap?: Map<string, DefensePairVisual>;
+  fxEvent: FxBurst | null;
+  soloVariant?: '2v2' | '1v1';
+  onChangeSoloVariant?: (variant: '2v2' | '1v1') => void;
+  onSelectBout: (boutId: string) => void;
+  onReadyDraw: () => void;
+  onPickDraw: (num: number) => void;
+  onChooseDirection: (dir: 1 | -1) => void;
+  onCedeToTeammate: () => void;
+  onTeammateChoice: (choice: 'continue' | 'surrender') => void;
+}
+
+function TrumpSuitIcon({ suit }: { suit: Suit }) {
+  const isRed = suit === 'hearts' || suit === 'diamonds';
+  return (
+    <span className={isRed ? 'text-rose-400' : 'text-stone-100'}>{getSuitSymbol(suit)}</span>
+  );
+}
+
+export function BaiChuCenter({
+  baiChu,
+  mySeatIndex,
+  nocCount,
+  roundKey,
+  fourColor,
+  seatNames,
+  selectedBoutId,
+  boutPairMap,
+  fxEvent,
+  soloVariant,
+  onChangeSoloVariant,
+  onSelectBout,
+  onReadyDraw,
+  onPickDraw,
+  onChooseDirection,
+  onCedeToTeammate,
+  onTeammateChoice,
+}: BaiChuCenterProps) {
+  const [drawInput, setDrawInput] = useState('1');
+  const [takingSecondsLeft, setTakingSecondsLeft] = useState(8);
+  const [inspectSecondsLeft, setInspectSecondsLeft] = useState(10);
+  const [drawRevealSecondsLeft, setDrawRevealSecondsLeft] = useState(5);
+
+  useEffect(() => {
+    setDrawInput('1');
+  }, [baiChu.drawRemaining]);
+
+  useEffect(() => {
+    const isRevealing =
+      baiChu.phase === 'draw-order' &&
+      baiChu.drawTurnSeatIndex === null &&
+      baiChu.leaderSeatIndex !== null;
+    if (!isRevealing) {
+      setDrawRevealSecondsLeft(5);
+      return;
+    }
+    const endsAt = Date.now() + 5000;
+    const tick = () => {
+      setDrawRevealSecondsLeft(Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)));
+    };
+    tick();
+    const iv = window.setInterval(tick, 250);
+    return () => window.clearInterval(iv);
+  }, [baiChu.phase, baiChu.drawTurnSeatIndex, baiChu.leaderSeatIndex]);
+
+  useEffect(() => {
+    if (baiChu.phase !== 'inspect-hand' || !baiChu.inspectEndsAt) return;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((baiChu.inspectEndsAt! - Date.now()) / 1000));
+      setInspectSecondsLeft(left);
+    };
+    tick();
+    const iv = window.setInterval(tick, 250);
+    return () => window.clearInterval(iv);
+  }, [baiChu.phase, baiChu.inspectEndsAt]);
+
+  useEffect(() => {
+    if (baiChu.phase !== 'taking' || !baiChu.takingEndsAt) return;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((baiChu.takingEndsAt! - Date.now()) / 1000));
+      setTakingSecondsLeft(left);
+    };
+    tick();
+    const iv = window.setInterval(tick, 250);
+    return () => window.clearInterval(iv);
+  }, [baiChu.phase, baiChu.takingEndsAt]);
+
+  const isMyDraw = baiChu.phase === 'draw-order' && baiChu.drawTurnSeatIndex === mySeatIndex;
+  const isMyDirection =
+    baiChu.phase === 'choose-direction' && baiChu.leaderSeatIndex === mySeatIndex;
+  const isMyTeammateDecision =
+    baiChu.phase === 'teammate-decision' && baiChu.teammateDecisionSeatIndex === mySeatIndex;
+
+  const handleDrawSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = parseInt(drawInput, 10);
+    if (!Number.isFinite(num)) return;
+    onPickDraw(num);
+  };
+
+  const spotlightSeat = baiChu.activeAttackerSeatIndex ?? baiChu.attackerSeatIndex;
+  const attSeatName = spotlightSeat !== null ? seatNames[spotlightSeat] : null;
+  const defSeatName =
+    baiChu.defenderSeatIndex !== null ? seatNames[baiChu.defenderSeatIndex] : null;
+  const attTeamLabel =
+    spotlightSeat !== null
+      ? baiChu.isOneVsOne
+        ? 'Lượt'
+        : getTeamId(spotlightSeat) === 0
+          ? 'Đội Vàng'
+          : 'Đội Lam'
+      : '';
+  const totalTableCards = baiChu.bouts.length + baiChu.pileOnCards.length;
+  const tableCardSize = totalTableCards >= 5 ? 'xs' : 'sm';
+  const isReadyInspect = baiChu.inspectReadySeats.includes(mySeatIndex);
+
+  return (
+    <div className="relative flex h-full w-full items-center justify-center">
+      {/* SOLO VARIANT TOGGLE (2v2 vs 1v1) */}
+      {soloVariant && onChangeSoloVariant && (
+        <div className="absolute right-0 top-0 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md mland:text-[9px]">
+          {(['2v2', '1v1'] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => onChangeSoloVariant(v)}
+              className={`rounded-full px-2 py-0.5 font-extrabold transition ${
+                soloVariant === v
+                  ? 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
+                  : 'text-stone-300 hover:text-white'
+              }`}
+            >
+              {v === '2v2' ? '2 vs 2' : '1 vs 1'}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* LEFT SIDE: NOC STACK + FACE-UP TRUMP CARD */}
+      {baiChu.phase !== 'draw-order' && baiChu.phase !== 'inspect-hand' && baiChu.trumpSuit && (
+        <div className="absolute left-0 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center sm:left-1">
+          <div className="relative flex items-center">
+            {baiChu.trumpCard && (
+              <motion.div
+                key={`trump-${baiChu.trumpCard.id}`}
+                initial={{ rotateY: 180, scale: 0.72, opacity: 0, rotate: -14 }}
+                animate={{ rotateY: 0, scale: 1, opacity: 1, rotate: -14 }}
+                transition={{ duration: 0.65, ease: 'easeOut' }}
+                className="-mr-5 sm:-mr-7 mland:-mr-4"
+              >
+                <PlayingCard
+                  card={baiChu.trumpCard}
+                  fourColor={fourColor}
+                  isPower
+                  showHeoLabel={false}
+                  size="xs"
+                  elevation="table"
+                />
+              </motion.div>
+            )}
+            {nocCount > 0 ? (
+              <motion.div
+                key={`noc-stack-${baiChu.lastDrawSeq}`}
+                initial={{ scale: 1.09, y: -4 }}
+                animate={{ scale: 1, y: 0 }}
+                transition={{ duration: 0.45, ease: 'easeOut' }}
+                className="relative h-[50px] w-[36px] overflow-hidden rounded-[6px] border border-amber-300/50 shadow-xl sm:h-[68px] sm:w-[48px] mland:h-[44px] mland:w-[32px]"
+              >
+                <CardBackPattern />
+              </motion.div>
+            ) : (
+              <div className="flex h-[50px] w-[36px] items-center justify-center rounded-[6px] border border-dashed border-white/25 bg-black/25 text-[9px] text-white/50 sm:h-[68px] sm:w-[48px] mland:h-[44px] mland:w-[32px]">
+                Hết
+              </div>
+            )}
+          </div>
+
+          <div className="mt-1 flex items-center gap-1 rounded-full border border-amber-400/45 bg-black/60 px-2 py-0.5 text-[9px] font-bold text-amber-200 shadow backdrop-blur-md sm:text-[10px] mland:px-1.5 mland:py-0 mland:text-[8px]">
+            <TrumpSuitIcon suit={baiChu.trumpSuit} />
+            <span>Chủ {getSuitLabelVi(baiChu.trumpSuit)}</span>
+            <span className="text-stone-400">·</span>
+            <Layers className="h-2.5 w-2.5 text-amber-300" />
+            <span>{nocCount}</span>
+          </div>
+        </div>
+      )}
+
+      {/* PHASE 0 (GAME 1): INSPECT 8 CARDS BEFORE DRAWING FROM NOC */}
+      {baiChu.phase === 'inspect-hand' && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.94 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="z-20 w-full max-w-md rounded-2xl border border-amber-300/40 bg-[#081512]/92 p-3.5 text-center shadow-2xl backdrop-blur-xl sm:p-4 mland:max-w-[440px] mland:p-2.5"
+        >
+          <div className="flex items-center justify-center gap-1.5 text-amber-200">
+            <Eye className="h-4 w-4 text-emerald-300" />
+            <p className="font-display text-sm font-bold sm:text-base mland:text-xs">
+              Xem Bài 8 Lá · Chuẩn Bị Bốc Thăm Đi Đầu
+            </p>
+          </div>
+          <p className="mt-1.5 text-[11px] text-stone-300 mland:mt-1 mland:text-[10px]">
+            Đã chia đều 8 lá từ 52 lá · Còn <strong className="text-amber-200">{nocCount} lá</strong> ở Nọc để bốc chọn người tấn trước rồi mới lật Chất Chủ.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5 mland:mt-2">
+            <div className="flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-black/50 px-3 py-1 text-xs font-extrabold text-amber-200 mland:text-[11px]">
+              <Clock className="h-3.5 w-3.5 text-amber-300" />
+              <span>Bốc sau {inspectSecondsLeft}s</span>
+            </div>
+            <button
+              type="button"
+              disabled={isReadyInspect}
+              onClick={onReadyDraw}
+              className="interactive-btn min-h-[38px] rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-1 text-xs font-extrabold text-stone-950 shadow disabled:opacity-50 mland:min-h-[32px]"
+            >
+              {isReadyInspect ? 'Đã sẵn sàng bốc' : 'Bốc thăm ngay'}
+            </button>
+          </div>
+        </motion.div>
+      )}
+
+      {/* PHASE 1: GAME 1 DRAW CEREMONY FROM REMAINING NOC (1..20 or 1..36) */}
+      {baiChu.phase === 'draw-order' && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="z-20 w-full max-w-md rounded-2xl border border-amber-300/40 bg-[#081512]/92 p-3.5 text-center shadow-2xl backdrop-blur-xl sm:p-4 mland:max-w-[460px] mland:p-2.5"
+        >
+          <p className="font-display text-sm font-bold text-amber-200 sm:text-base mland:text-xs">
+            Ván 1: Bốc Thăm Trên Nọc Chọn Người Tấn Đầu (Không xét Chủ)
+          </p>
+
+          <div
+            className={`mt-2.5 grid gap-1.5 sm:gap-2 mland:mt-1.5 ${
+              baiChu.activeSeatIndices.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+            }`}
+          >
+            {baiChu.activeSeatIndices.map((seatIdx) => {
+              const res = baiChu.drawResults.find((d) => d.seatIndex === seatIdx);
+              const isDrawing = baiChu.drawTurnSeatIndex === seatIdx;
+              const isWinner = baiChu.leaderSeatIndex === seatIdx;
+              return (
+                <div
+                  key={seatIdx}
+                  className={`flex flex-col items-center rounded-xl border p-1.5 mland:p-1 ${
+                    isWinner
+                      ? 'border-amber-300 bg-amber-500/20'
+                      : isDrawing
+                        ? 'border-emerald-400/60 bg-emerald-500/15'
+                        : 'border-white/10 bg-black/35'
+                  }`}
+                >
+                  <span className="max-w-full truncate text-[9px] font-bold text-stone-200 sm:text-[10px]">
+                    {seatNames[seatIdx] ?? `Ghế ${seatIdx + 1}`}
+                  </span>
+                  <div className="mt-1 flex h-[48px] items-center justify-center sm:h-[56px] mland:h-[40px]">
+                    {res ? (
+                      <motion.div
+                        key={`draw-${seatIdx}-${res.card.id}`}
+                        initial={{ rotateY: 180, scale: 0.72, y: -12, opacity: 0 }}
+                        animate={{ rotateY: 0, scale: 1, y: 0, opacity: 1 }}
+                        transition={{ duration: 0.55, ease: 'easeOut' }}
+                      >
+                        <PlayingCard
+                          card={res.card}
+                          fourColor={fourColor}
+                          showHeoLabel={false}
+                          size="xs"
+                          elevation="table"
+                        />
+                      </motion.div>
+                    ) : (
+                      <div className="flex h-[44px] w-[32px] items-center justify-center rounded-[5px] border border-dashed border-white/20 text-[10px] text-stone-400 mland:h-[38px] mland:w-[28px]">
+                        {isDrawing ? '...' : 'Đợi'}
+                      </div>
+                    )}
+                  </div>
+                  <span className="mt-0.5 text-[9px] font-semibold text-amber-300">
+                    {res ? `Lá #${res.pickedNumber}` : isDrawing ? 'Đang bốc' : '—'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {isMyDraw ? (
+            <form onSubmit={handleDrawSubmit} className="mt-3 flex items-center justify-center gap-2 mland:mt-2">
+              <label htmlFor="baichu-draw-num" className="text-[11px] font-semibold text-stone-200">
+                Chọn 1–{baiChu.drawRemaining}:
+              </label>
+              <input
+                id="baichu-draw-num"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={baiChu.drawRemaining}
+                value={drawInput}
+                onChange={(e) => setDrawInput(e.target.value)}
+                className="min-h-[38px] w-16 rounded-xl border border-amber-300/50 bg-black/55 px-2 text-center text-base font-bold text-amber-200 focus:outline-none mland:min-h-[32px]"
+              />
+              <button
+                type="submit"
+                className="interactive-btn min-h-[38px] rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-3.5 py-1 text-xs font-extrabold text-stone-950 shadow mland:min-h-[32px]"
+              >
+                Bốc Số
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onPickDraw(Math.floor(Math.random() * baiChu.drawRemaining) + 1)
+                }
+                className="interactive-btn flex min-h-[38px] items-center gap-1 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-200 mland:min-h-[32px]"
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Ngẫu nhiên</span>
+              </button>
+            </form>
+          ) : (
+            <p className="mt-2.5 text-[11px] text-stone-300 mland:mt-1.5">
+              {baiChu.drawTurnSeatIndex !== null ? (
+                `Đang chờ ${seatNames[baiChu.drawTurnSeatIndex] ?? 'người chơi'} chọn số (1–${baiChu.drawRemaining})...`
+              ) : (
+                <>
+                  <strong className="text-amber-200">
+                    {seatNames[baiChu.leaderSeatIndex ?? 0] ?? 'Người chơi'}
+                  </strong>{' '}
+                  đi đầu! Xem kết quả bốc thăm &amp; chọn Chất Chủ sau{' '}
+                  <strong className="text-amber-300">{drawRevealSecondsLeft}s</strong>...
+                </>
+              )}
+            </p>
+          )}
+        </motion.div>
+      )}
+
+      {/* PHASE 2: CHOOSE DIRECTION (LEFT OR RIGHT, OPTIONAL CEDE IN GAME 2+) */}
+      {baiChu.phase === 'choose-direction' && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="z-20 w-full max-w-sm rounded-2xl border border-amber-300/45 bg-[#081512]/92 p-4 text-center shadow-2xl backdrop-blur-xl mland:p-2.5"
+        >
+          <div className="flex items-center justify-center gap-1.5 text-amber-200">
+            <Crown className="h-4 w-4" />
+            <span className="font-display text-sm font-bold sm:text-base mland:text-xs">
+              {isMyDirection
+                ? 'Bạn dẫn lượt · Chọn hướng tấn'
+                : `${seatNames[baiChu.leaderSeatIndex ?? 0] ?? ''} đang chọn hướng đánh...`}
+            </span>
+          </div>
+          {baiChu.cededFromSeatIndex !== null && (
+            <p className="mt-1 text-[10px] font-semibold text-emerald-300">
+              Được đồng đội {seatNames[baiChu.cededFromSeatIndex]} nhường lượt tấn đầu!
+            </p>
+          )}
+
+          {isMyDirection && (
+            <div className="mt-3 flex flex-col gap-2 mland:mt-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onChooseDirection(-1)}
+                  className="interactive-btn flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-3 py-1.5 text-xs font-extrabold text-stone-950 shadow mland:min-h-[34px]"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span>Tấn Trái</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChooseDirection(1)}
+                  className="interactive-btn flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-3 py-1.5 text-xs font-extrabold text-stone-950 shadow mland:min-h-[34px]"
+                >
+                  <span>Tấn Phải</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+
+              {baiChu.canCedeToTeammate && (
+                <button
+                  type="button"
+                  onClick={onCedeToTeammate}
+                  className="interactive-btn flex min-h-[38px] items-center justify-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-200 mland:min-h-[32px]"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Nhường lượt cho Đồng đội</span>
+                </button>
+              )}
+            </div>
+          )}
+        </motion.div>
+      )}
+
+      {/* PHASE 3 & 4: PLAYING & TAKING ARENA */}
+      {(baiChu.phase === 'playing' || baiChu.phase === 'taking') && (
+        <div className="flex h-full w-full flex-col items-center justify-center pl-14 pr-2 sm:pl-20 sm:pr-6 mland:pl-14 mland:pr-2">
+          {/* Status Banner */}
+          <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/30 bg-black/50 px-3 py-0.5 text-[10px] font-bold text-amber-100 backdrop-blur-md sm:text-xs mland:mb-1 mland:py-0 mland:text-[10px]">
+            <Swords className="h-3.5 w-3.5 text-amber-300" />
+            {baiChu.phase === 'taking' ? (
+              <span className="text-rose-200">
+                {defSeatName} đang ôm bài · Gửi thêm bài cùng cấp{' '}
+                {baiChu.takingEndsAt === null ? '(Không giới hạn giờ)' : `(${takingSecondsLeft}s)`}
+              </span>
+            ) : (
+              <span>
+                {attTeamLabel} ({attSeatName}) tấn <strong>{defSeatName}</strong>
+                {baiChu.direction === 1 ? ' →' : ' ←'}
+              </span>
+            )}
+          </div>
+
+          {baiChu.phase === 'playing' &&
+            baiChu.passedToTeammateFrom !== null &&
+            baiChu.bouts.every((b) => b.defense !== null) && (
+              <div className="mb-1 rounded-full border border-emerald-400/45 bg-emerald-950/80 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 mland:text-[9px]">
+                Đồng đội {seatNames[baiChu.passedToTeammateFrom]} mời {attSeatName} tấn!
+              </div>
+            )}
+
+          {/* Attack / Defense Bouts Grid */}
+          {baiChu.bouts.length === 0 ? (
+            <div className="rounded-full border border-white/15 bg-black/30 px-4 py-1.5 text-[11px] font-medium text-stone-200 mland:py-1 mland:text-[10px]">
+              {spotlightSeat === mySeatIndex
+                ? baiChu.isOneVsOne
+                  ? 'Chọn 1 lá hoặc nhiều lá cùng cấp để mở đợt!'
+                  : 'Chọn 1 lá hoặc nhiều lá cùng cấp để mở đợt (hoặc mời đồng đội)!'
+                : `Đang chờ ${attSeatName} ra bài${baiChu.isOneVsOne ? '' : ' hoặc chuyển lượt'}...`}
+            </div>
+          ) : (
+            <div className="flex max-h-[155px] max-w-[540px] flex-wrap items-center justify-center gap-2 overflow-y-auto overflow-x-hidden px-2 py-1.5 sm:max-h-[240px] sm:gap-3 mland:max-h-[114px] mland:gap-2">
+              {baiChu.bouts.map((bout) => {
+                const pairVisual = !bout.defense ? boutPairMap?.get(bout.id) ?? null : null;
+                const isTargeted =
+                  !bout.defense &&
+                  !pairVisual &&
+                  selectedBoutId === bout.id;
+                const canClickBout =
+                  baiChu.phase === 'playing' &&
+                  baiChu.defenderSeatIndex === mySeatIndex &&
+                  !bout.defense;
+
+                return (
+                  <div
+                    key={bout.id}
+                    onClick={() => canClickBout && onSelectBout(bout.id)}
+                    className={`relative flex items-center rounded-xl p-0.5 transition ${
+                      canClickBout ? 'cursor-pointer' : ''
+                    } ${
+                      isTargeted && baiChu.defenderSeatIndex === mySeatIndex
+                        ? 'animate-pulse ring-2 ring-amber-300/90'
+                        : ''
+                    }`}
+                  >
+                    <PlayingCard
+                      card={bout.attack}
+                      fourColor={fourColor}
+                      isPower={bout.attack.suit === baiChu.trumpSuit}
+                      showHeoLabel={false}
+                      pairVisual={pairVisual}
+                      badgeText={bout.attack.suit === baiChu.trumpSuit ? 'Chủ' : undefined}
+                      size={tableCardSize}
+                      layoutId={`${roundKey}-${bout.attack.id}`}
+                      elevation="table"
+                    />
+                    {bout.defense && (
+                      <motion.div
+                        initial={{ scale: 0.88, opacity: 0, y: -8 }}
+                        animate={{ scale: 1, opacity: 1, y: 0 }}
+                        transition={{ type: 'spring', stiffness: 720, damping: 34, mass: 0.6 }}
+                        className="-ml-5 mt-2 rotate-[8deg] sm:-ml-7 mland:-ml-4"
+                      >
+                        <PlayingCard
+                          card={bout.defense}
+                          fourColor={fourColor}
+                          isPower={bout.defense.suit === baiChu.trumpSuit}
+                          showHeoLabel={false}
+                          badgeText={bout.defense.suit === baiChu.trumpSuit ? 'Chủ' : undefined}
+                          size={tableCardSize}
+                          layoutId={`${roundKey}-${bout.defense.id}`}
+                          elevation="table"
+                        />
+                      </motion.div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Extra Pile-On Cards during Taking Phase */}
+              {baiChu.pileOnCards.map((p) => (
+                <motion.div
+                  key={p.card.id}
+                  initial={{ scale: 0.88, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 720, damping: 34, mass: 0.6 }}
+                >
+                  <PlayingCard
+                    card={p.card}
+                    fourColor={fourColor}
+                    isPower={p.card.suit === baiChu.trumpSuit}
+                    showHeoLabel={false}
+                    badgeText="Gửi"
+                    size={tableCardSize}
+                    layoutId={`${roundKey}-${p.card.id}`}
+                    elevation="table"
+                  />
+                </motion.div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PHASE 5: TEAMMATE 1v2 DECISION */}
+      {baiChu.phase === 'teammate-decision' && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.94 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="z-20 w-full max-w-sm rounded-2xl border border-amber-300/50 bg-[#081512]/95 p-4 text-center shadow-2xl backdrop-blur-xl mland:p-2.5"
+        >
+          <p className="font-display text-sm font-bold text-amber-200 sm:text-base mland:text-xs">
+            Đồng đội đã về nhất!
+          </p>
+          <p className="mt-1 text-[11px] text-stone-300 mland:text-[10px]">
+            {isMyTeammateDecision
+              ? 'Nếu bạn đánh tiếp 1 vs 2 và không về cuối, đội mình sẽ THẮNG! Đầu hàng sẽ tính HÒA.'
+              : `Đang chờ ${seatNames[baiChu.teammateDecisionSeatIndex ?? 0]} chọn Đánh tiếp hay Đầu hàng...`}
+          </p>
+          {isMyTeammateDecision && (
+            <div className="mt-3 grid grid-cols-2 gap-2 mland:mt-2">
+              <button
+                type="button"
+                onClick={() => onTeammateChoice('surrender')}
+                className="interactive-btn min-h-[38px] rounded-full border border-stone-400/40 bg-stone-800 px-3 py-1 text-xs font-bold text-stone-200 mland:min-h-[32px]"
+              >
+                Đầu hàng (Hòa)
+              </button>
+              <button
+                type="button"
+                onClick={() => onTeammateChoice('continue')}
+                className="interactive-btn min-h-[38px] rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-3 py-1 text-xs font-extrabold text-stone-950 shadow mland:min-h-[32px]"
+              >
+                Đánh tiếp (1 vs 2)
+              </button>
+            </div>
+          )}
+        </motion.div>
+      )}
+
+      {/* DRAMATIC CENTER CALLOUT BANNER */}
+      <AnimatePresence>
+        {fxEvent && (
+          <motion.div
+            key={fxEvent.id}
+            initial={{ opacity: 0, scale: 0.84, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.94, y: -8 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            className="pointer-events-none absolute z-30 flex flex-col items-center rounded-2xl border border-amber-300/75 bg-gradient-to-b from-[#23190b]/95 via-[#130e06]/95 to-[#090704]/95 px-5 py-2.5 text-center shadow-[0_12px_40px_rgba(0,0,0,0.75)] backdrop-blur-md"
+          >
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="h-4 w-4 text-amber-300" />
+              <span className="font-display text-lg font-bold tracking-wider text-amber-200 sm:text-2xl">
+                {fxEvent.title}
+              </span>
+              <Sparkles className="h-4 w-4 text-amber-300" />
+            </div>
+            {fxEvent.subtitle && (
+              <span className="mt-0.5 text-[11px] font-semibold text-amber-100/80 sm:text-xs">
+                {fxEvent.subtitle}
+              </span>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

@@ -1,0 +1,222 @@
+import { useState } from 'react';
+import { motion } from 'motion/react';
+import { Bot, Check, Clock, Copy, Link2, Play, Sparkles, Users } from 'lucide-react';
+import type { GameMode } from '../types/card';
+import {
+  formatTimeSettingsLabel,
+  TIME_PRESET_CONFIGS,
+  type ClientRoomState,
+  type RoomTimeSettings,
+} from '../types/multiplayer';
+
+interface WaitingRoomOverlayProps {
+  room: ClientRoomState;
+  isHost: boolean;
+  myReady: boolean;
+  onSetMode: (mode: GameMode) => void;
+  onSetTimeSettings: (settings: RoomTimeSettings) => void;
+  onToggleReady: () => void;
+  onAddBot: () => void;
+  onStartGame: () => void;
+}
+
+const MODE_OPTIONS: { id: GameMode; label: string }[] = [
+  { id: 'tlmn', label: 'Tiến Lên' },
+  { id: 'sam', label: 'Sâm Lốc' },
+  { id: 'phom', label: 'Phỏm' },
+  { id: 'baichu', label: 'Bài Chủ' },
+];
+
+export function WaitingRoomOverlay({
+  room,
+  isHost,
+  myReady,
+  onSetMode,
+  onSetTimeSettings,
+  onToggleReady,
+  onAddBot,
+  onStartGame,
+}: WaitingRoomOverlayProps) {
+  const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
+
+  const occupiedSeats = room.seats.filter((s) => s !== null);
+  const occupiedCount = occupiedSeats.length;
+  const unreadyHumans = occupiedSeats.filter(
+    (s) => s && !s.isBot && s.playerId !== room.hostId && !s.isReady
+  );
+  const validSeatCount =
+    room.mode === 'baichu'
+      ? occupiedCount === 2 || occupiedCount === 4
+      : occupiedCount >= 2;
+  const canStart = isHost && validSeatCount && unreadyHumans.length === 0;
+
+  const copyText = async (type: 'code' | 'link') => {
+    const url = `${window.location.origin}/?room=${room.code}`;
+    const value = type === 'code' ? room.code : url;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedType(type);
+      window.setTimeout(() => setCopiedType(null), 1800);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, scale: 0.94, y: 10 }}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      className="relative z-20 mx-auto w-full max-w-md rounded-3xl border border-amber-300/40 bg-[#08120f]/90 p-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.68)] backdrop-blur-xl sm:p-5 mland:max-w-[460px] mland:rounded-2xl mland:p-2.5"
+    >
+      <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-amber-200/90 mland:text-[11px]">
+        <Users className="h-3.5 w-3.5" />
+        <span>Phòng chờ · {occupiedCount}/4 người chơi</span>
+      </div>
+
+      {/* Big Room Code + Share Buttons */}
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-2 mland:mt-1.5 mland:gap-1.5">
+        <span className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3.5 py-1 font-mono text-lg font-extrabold tracking-widest text-amber-200 mland:px-2.5 mland:py-0.5 mland:text-sm">
+          {room.code}
+        </span>
+
+        <button
+          type="button"
+          onClick={() => void copyText('code')}
+          className="interactive-btn flex min-h-[36px] items-center gap-1 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-bold text-stone-100 mland:min-h-[28px] mland:px-2.5 mland:text-[10px]"
+        >
+          {copiedType === 'code' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5 text-amber-300" />}
+          <span>{copiedType === 'code' ? 'Đã chép mã' : 'Chép mã'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void copyText('link')}
+          className="interactive-btn flex min-h-[36px] items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-200 mland:min-h-[28px] mland:px-2.5 mland:text-[10px]"
+        >
+          {copiedType === 'link' ? <Check className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
+          <span>{copiedType === 'link' ? 'Đã chép link!' : 'Link mời'}</span>
+        </button>
+      </div>
+
+      {/* Mode Selector (Host chooses; Guests view) */}
+      <div className="mt-3.5 mland:mt-2">
+        <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-stone-400 mland:hidden">
+          {isHost ? 'Chọn trò chơi' : 'Trò chơi hiện tại'}
+        </p>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 mland:grid-cols-4">
+          {MODE_OPTIONS.map((m) => {
+            const active = room.mode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                disabled={!isHost}
+                onClick={() => onSetMode(m.id)}
+                className={`interactive-btn min-h-[38px] rounded-xl border px-2 py-1 text-xs font-bold mland:min-h-[30px] mland:text-[11px] ${
+                  active
+                    ? 'border-amber-300 bg-gradient-to-r from-[#f4d47c] to-[#cfa03d] text-stone-950 shadow'
+                    : 'border-white/10 bg-white/5 text-stone-300 disabled:opacity-60'
+                }`}
+              >
+                {m.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Time Rules (Host toggles; Guests see live rule) */}
+      <div className="mt-2.5 rounded-2xl border border-white/10 bg-black/30 px-2.5 py-2 mland:mt-1.5 mland:py-1">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+          <span className="flex items-center gap-1 font-bold text-amber-200">
+            <Clock className="h-3 w-3 text-amber-300" />
+            Thời gian:
+          </span>
+          <span className="font-semibold text-emerald-300">
+            {formatTimeSettingsLabel(room.timeSettings)}
+          </span>
+        </div>
+        {isHost && (
+          <div className="mt-1.5 grid grid-cols-4 gap-1">
+            {TIME_PRESET_CONFIGS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onSetTimeSettings({ ...p.settings })}
+                className={`interactive-btn min-h-[28px] rounded-lg border px-1 text-[9px] font-bold mland:min-h-[24px] ${
+                  room.timeSettings?.preset === p.id
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/10 bg-white/5 text-stone-300'
+                }`}
+              >
+                {p.shortLabel}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Host or Guest Action Row */}
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-2 mland:mt-2">
+        {isHost ? (
+          <>
+            {occupiedCount < 4 && (
+              <button
+                type="button"
+                onClick={onAddBot}
+                className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3.5 py-2 text-xs font-bold text-sky-200 mland:min-h-[34px] mland:py-1 mland:text-[11px]"
+              >
+                <Bot className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                <span>+ Thêm Bot</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={!canStart}
+              onClick={onStartGame}
+              className="interactive-btn flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] via-[#e5be67] to-[#c48f29] px-5 py-2 text-xs font-extrabold uppercase tracking-wider text-stone-950 shadow-lg disabled:opacity-40 mland:min-h-[34px] mland:py-1 mland:text-[11px]"
+            >
+              <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
+              <span>Chia Bài Bắt Đầu</span>
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={onToggleReady}
+            className={`interactive-btn flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider shadow-lg mland:min-h-[34px] mland:py-1 mland:text-[11px] ${
+              myReady
+                ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                : 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
+            }`}
+          >
+            <Sparkles className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+            <span>{myReady ? 'Đã Sẵn Sàng (Bấm để hủy)' : 'Bấm Sẵn Sàng'}</span>
+          </button>
+        )}
+      </div>
+
+      {isHost && !validSeatCount && (
+        <p className="mt-2.5 text-[11px] text-amber-200/80 mland:mt-1 mland:text-[10px]">
+          {room.mode === 'baichu' ? (
+            occupiedCount === 3 ? (
+              <>Bài Chủ chỉ chơi <strong>1vs1 (2 người)</strong> hoặc <strong>2vs2 (4 người)</strong> — không hỗ trợ bàn 3 người!</>
+            ) : (
+              <>Bài Chủ hỗ trợ <strong>1vs1 (2 người)</strong> hoặc <strong>2vs2 (4 người)</strong> — mời bạn hoặc bấm &ldquo;+ Thêm Bot&rdquo;.</>
+            )
+          ) : (
+            <>
+              Gửi mã <strong className="text-amber-100">{room.code}</strong> cho bạn bè vào bàn, hoặc bấm &ldquo;+ Thêm Bot&rdquo; để chơi ngay.
+            </>
+          )}
+        </p>
+      )}
+      {isHost && validSeatCount && unreadyHumans.length > 0 && (
+        <p className="mt-2.5 text-[11px] text-amber-200/85 mland:mt-1 mland:text-[10px]">
+          Đang đợi {unreadyHumans.map((u) => u?.name).join(', ')} bấm Sẵn Sàng...
+        </p>
+      )}
+    </motion.div>
+  );
+}

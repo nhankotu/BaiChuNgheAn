@@ -1,0 +1,201 @@
+import type { Card, FxBurst, GameMode, Suit } from './card';
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  initials: string;
+  accent: string;
+  score: number;
+  wins: number;
+  token: string;
+}
+
+export type TimePreset = 'unlimited' | 'standard' | 'fast' | 'custom';
+
+export interface RoomTimeSettings {
+  preset: TimePreset;
+  turnTimeLimitSec: number | null;
+  pileOnTimeLimitSec: number | null;
+}
+
+export const DEFAULT_TIME_SETTINGS: RoomTimeSettings = {
+  preset: 'unlimited',
+  turnTimeLimitSec: null,
+  pileOnTimeLimitSec: null,
+};
+
+export const TIME_PRESET_CONFIGS: {
+  id: TimePreset;
+  label: string;
+  shortLabel: string;
+  settings: RoomTimeSettings;
+}[] = [
+  {
+    id: 'unlimited',
+    label: 'Không giới hạn (Chơi với bạn)',
+    shortLabel: 'Không giới hạn',
+    settings: { preset: 'unlimited', turnTimeLimitSec: null, pileOnTimeLimitSec: null },
+  },
+  {
+    id: 'standard',
+    label: 'Tiêu chuẩn (30s lượt · 12s gửi ôm)',
+    shortLabel: '30s / 12s',
+    settings: { preset: 'standard', turnTimeLimitSec: 30, pileOnTimeLimitSec: 12 },
+  },
+  {
+    id: 'fast',
+    label: 'Tốc độ nhanh (15s lượt · 8s gửi ôm)',
+    shortLabel: '15s / 8s',
+    settings: { preset: 'fast', turnTimeLimitSec: 15, pileOnTimeLimitSec: 8 },
+  },
+  {
+    id: 'custom',
+    label: 'Tùy chỉnh thời gian',
+    shortLabel: 'Tùy chỉnh',
+    settings: { preset: 'custom', turnTimeLimitSec: 45, pileOnTimeLimitSec: 15 },
+  },
+];
+
+export function formatTimeSettingsLabel(settings?: RoomTimeSettings | null): string {
+  if (!settings || (settings.turnTimeLimitSec === null && settings.pileOnTimeLimitSec === null)) {
+    return '∞ Không giới hạn';
+  }
+  const turn = settings.turnTimeLimitSec !== null ? `${settings.turnTimeLimitSec}s` : '∞';
+  const pile = settings.pileOnTimeLimitSec !== null ? `${settings.pileOnTimeLimitSec}s` : '∞';
+  return `${turn} lượt · ${pile} ôm`;
+}
+
+export interface RoomSummary {
+  code: string;
+  name: string;
+  mode: GameMode;
+  hostName: string;
+  playerCount: number;
+  maxPlayers: 4;
+  phase: 'waiting' | 'playing' | 'ended';
+  hasPassword: boolean;
+  timeSettings: RoomTimeSettings;
+}
+
+export interface ClientSeatView {
+  seatIndex: number;
+  playerId: string;
+  name: string;
+  initials: string;
+  accent: string;
+  isBot: boolean;
+  isHost: boolean;
+  isReady: boolean;
+  connected: boolean;
+  voiceJoined: boolean;
+  micMuted: boolean;
+  isSpeaking: boolean;
+  score: number;
+  cardCount: number;
+  cards: Card[];
+  passed: boolean;
+  declaredSam: boolean;
+  melds: Card[][];
+  discards: Card[];
+  eatenIds: string[];
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  timestamp: number;
+  isSystem?: boolean;
+}
+
+export interface WinnerSummary {
+  seatIndex: number;
+  name: string;
+  reason: string;
+  standings?: { name: string; points: number; delta: number }[];
+}
+
+export interface BaiChuBout {
+  id: string;
+  attack: Card;
+  defense: Card | null;
+  attackerSeatIndex: number;
+}
+
+export interface BaiChuDrawEntry {
+  seatIndex: number;
+  pickedNumber: number;
+  card: Card;
+}
+
+export type BaiChuPhase =
+  | 'inspect-hand'
+  | 'draw-order'
+  | 'choose-direction'
+  | 'playing'
+  | 'taking'
+  | 'teammate-decision'
+  | 'ended';
+
+export type BaiChuActionKind = 'deal' | 'draw' | 'attack' | 'defend' | 'take' | 'pile-on' | null;
+
+export interface BaiChuClientState {
+  phase: BaiChuPhase;
+  isOneVsOne: boolean;
+  activeSeatIndices: number[];
+  inspectEndsAt: number | null;
+  inspectReadySeats: number[];
+  trumpSuit: Suit | null;
+  trumpCard: Card | null;
+  direction: 1 | -1 | null;
+  drawTurnSeatIndex: number | null;
+  drawRemaining: number;
+  drawResults: BaiChuDrawEntry[];
+  leaderSeatIndex: number | null;
+  canCedeToTeammate: boolean;
+  cededFromSeatIndex: number | null;
+  attackerSeatIndex: number | null;
+  activeAttackerSeatIndex: number | null;
+  passedToTeammateFrom: number | null;
+  defenderSeatIndex: number | null;
+  bouts: BaiChuBout[];
+  pileOnCards: { card: Card; fromSeatIndex: number }[];
+  attackersDone: number[];
+  pileOnDone: number[];
+  takingEndsAt: number | null;
+  discardCount: number;
+  finishOrder: number[];
+  teammateDecisionSeatIndex: number | null;
+  resultType: 'team0' | 'team1' | 'draw' | null;
+  lastActionType: BaiChuActionKind;
+  lastDrawSeq: number;
+  lastTakerSeatIndex?: number | null;
+  lastRefillSeats?: number[];
+}
+
+export interface ClientRoomState {
+  code: string;
+  name: string;
+  mode: GameMode;
+  phase: 'waiting' | 'playing' | 'ended';
+  hostId: string;
+  roundKey: number;
+  mySeatIndex: number;
+  seats: (ClientSeatView | null)[];
+  turnSeatIndex: number | null;
+  turnEndsAt: number | null;
+  timeSettings: RoomTimeSettings;
+  currentTrick: Card[];
+  previousTrick: Card[];
+  lastPlaySeatIndex: number | null;
+  samDecisionPending: boolean;
+  samDeclinedIds: string[];
+  nocCount: number;
+  phomPhase: 'draw' | 'discard' | 'ended';
+  baiChu?: BaiChuClientState | null;
+  fxEvent: FxBurst | null;
+  winner: WinnerSummary | null;
+  chat: ChatMessage[];
+}
