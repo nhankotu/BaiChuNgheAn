@@ -26,6 +26,7 @@ interface PlayerHandProps {
   onToggleCard: (cardId: string) => void;
   onQuickPlayCard?: (cardId: string) => void;
   onSetSelection: (updater: (prev: Set<string>) => Set<string>) => void;
+  onReorderCards?: (orderedIds: string[]) => void;
   onFlickPlay: () => void;
 }
 
@@ -95,6 +96,7 @@ export function PlayerHand({
   onToggleCard,
   onQuickPlayCard,
   onSetSelection,
+  onReorderCards,
   onFlickPlay,
 }: PlayerHandProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -110,6 +112,13 @@ export function PlayerHand({
   );
   const [dragLiftY, setDragLiftY] = useState(0);
   const [dealRevealedIdx, setDealRevealedIdx] = useState<number>(-1);
+  const [reorderDrag, setReorderDrag] = useState<{
+    cardId: string;
+    originIdx: number;
+    currentIdx: number;
+    dx: number;
+    dy: number;
+  } | null>(null);
 
   const newOrderMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -154,10 +163,14 @@ export function PlayerHand({
     pointerId: number;
     startX: number;
     startY: number;
-    mode: 'pending' | 'scrub' | 'flick';
+    mode: 'pending' | 'scrub' | 'flick' | 'reorder';
     initialCardId: string | null;
     scrubSelectState: boolean;
     scrubVisited: Set<string>;
+    holdTimer: number | null;
+    reorderOriginIdx: number;
+    reorderCurrentIdx: number;
+    slotPoses: { x: number; y: number }[];
   }>({
     active: false,
     pointerId: -1,
@@ -167,7 +180,27 @@ export function PlayerHand({
     initialCardId: null,
     scrubSelectState: true,
     scrubVisited: new Set(),
+    holdTimer: null,
+    reorderOriginIdx: -1,
+    reorderCurrentIdx: -1,
+    slotPoses: [],
   });
+
+  const clearHoldTimer = () => {
+    if (gestureRef.current.holdTimer !== null) {
+      window.clearTimeout(gestureRef.current.holdTimer);
+      gestureRef.current.holdTimer = null;
+    }
+  };
+
+  useEffect(() => {
+    clearHoldTimer();
+    gestureRef.current.active = false;
+    gestureRef.current.mode = 'pending';
+    setReorderDrag(null);
+  }, [cards.length, roundKey, dealing]);
+
+  useEffect(() => () => clearHoldTimer(), []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -263,23 +296,9 @@ export function PlayerHand({
     return list;
   }, [isMultiRow, cards, rowCount, isMobileLandscape, effectiveCardWidth, containerWidth, selectedIds, cardPairMap]);
 
-  const computedZIndices = useMemo(() => {
-    const isFilteringPlayable =
-      !dealing && playableCardIds !== null && playableCardIds !== undefined;
-    return cards.map((card, idx) => {
-      const baseZ = rowLayouts?.[idx]?.zIndex ?? idx + 1;
-      const isSelected = selectedIds.has(card.id) || Boolean(cardPairMap?.has(card.id));
-      const isPlayableHint = isFilteringPlayable && playableCardIds.has(card.id) && !isSelected;
-      return baseZ + (isSelected ? 60 : isPlayableHint ? 30 : 0);
-    });
-  }, [cards, rowLayouts, dealing, playableCardIds, selectedIds, cardPairMap]);
-
+  // Strict natural left-to-right stacking so lifted/selected cards NEVER cover right neighbor's index
   const findCardAtPoint = (clientX: number, clientY: number, checkY: boolean): string | null => {
-    // Sort by visual zIndex descending so lifted/selected cards win hit-testing over neighbors
-    const order = cards
-      .map((_, i) => i)
-      .sort((a, b) => (computedZIndices[b] ?? 0) - (computedZIndices[a] ?? 0));
-    for (const i of order) {
+    for (let i = cards.length - 1; i >= 0; i--) {
       const id = cards[i].id;
       const node = cardRefs.current.get(id);
       if (!node) continue;
@@ -295,13 +314,23 @@ export function PlayerHand({
     return null;
   };
 
+  const computeSlotPoses = (): { x: number; y: number }[] => {
+    if (rowLayouts) return rowLayouts.map((p) => ({ x: p.x, y: p.y }));
+    return cards.map((_, i) =>
+      computeFanPose(i, cards.length, containerWidth, cardWidth, false, isMobileLandscape)
+    );
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     cardSfx.unlock();
     const hitId = findCardAtPoint(e.clientX, e.clientY, isMultiRow);
     if (!hitId) return;
 
     e.currentTarget.setPointerCapture(e.pointerId);
+    clearHoldTimer();
+    const hitIdx = cards.findIndex((c) => c.id === hitId);
     const willSelect = !(selectedIds.has(hitId) || Boolean(cardPairMap?.has(hitId)));
+    const slotPoses = computeSlotPoses();
 
     gestureRef.current = {
       active: true,
@@ -312,7 +341,31 @@ export function PlayerHand({
       initialCardId: hitId,
       scrubSelectState: willSelect,
       scrubVisited: new Set([hitId]),
+      holdTimer: null,
+      reorderOriginIdx: hitIdx,
+      reorderCurrentIdx: hitIdx,
+      slotPoses,
     };
+
+    if (!dealing && onReorderCards && cards.length > 1 && hitIdx !== -1) {
+      gestureRef.current.holdTimer = window.setTimeout(() => {
+        const g = gestureRef.current;
+        if (!g.active || g.mode !== 'pending' || g.initialCardId !== hitId) return;
+        g.mode = 'reorder';
+        g.holdTimer = null;
+        setReorderDrag({
+          cardId: hitId,
+          originIdx: hitIdx,
+          currentIdx: hitIdx,
+          dx: 0,
+          dy: 0,
+        });
+        cardSfx.playCardTap(true);
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate?.(10);
+        }
+      }, 180);
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -325,8 +378,30 @@ export function PlayerHand({
 
     if (g.mode === 'pending') {
       if (dist < 9) return;
-      if (dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.15 && (selectedIds.size > 0 || (cardPairMap?.size ?? 0) > 0) && canFlickPlay) {
+      clearHoldTimer();
+      if (
+        dy < -14 &&
+        Math.abs(dy) > Math.abs(dx) * 1.15 &&
+        (selectedIds.size > 0 || (cardPairMap?.size ?? 0) > 0) &&
+        canFlickPlay
+      ) {
         g.mode = 'flick';
+      } else if (
+        disableScrub &&
+        !dealing &&
+        onReorderCards &&
+        cards.length > 1 &&
+        g.reorderOriginIdx >= 0 &&
+        Math.abs(dx) >= Math.abs(dy)
+      ) {
+        g.mode = 'reorder';
+        setReorderDrag({
+          cardId: g.initialCardId!,
+          originIdx: g.reorderOriginIdx,
+          currentIdx: g.reorderOriginIdx,
+          dx,
+          dy,
+        });
       } else if (!disableScrub) {
         g.mode = 'scrub';
         // Apply initial card in scrub state
@@ -342,7 +417,32 @@ export function PlayerHand({
       }
     }
 
-    if (g.mode === 'scrub') {
+    if (g.mode === 'reorder') {
+      const originPose = g.slotPoses[g.reorderOriginIdx] ?? { x: 0, y: 0 };
+      const dragX = originPose.x + dx;
+      const dragY = originPose.y + dy;
+      let nearestIdx = g.reorderCurrentIdx >= 0 ? g.reorderCurrentIdx : g.reorderOriginIdx;
+      let bestDist = Infinity;
+      for (let i = 0; i < g.slotPoses.length; i++) {
+        const p = g.slotPoses[i];
+        const d = isMultiRow ? Math.hypot(dragX - p.x, (dragY - p.y) * 1.6) : Math.abs(dragX - p.x);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestIdx = i;
+        }
+      }
+      if (nearestIdx !== g.reorderCurrentIdx) {
+        g.reorderCurrentIdx = nearestIdx;
+        cardSfx.playCardTap(true);
+      }
+      setReorderDrag({
+        cardId: g.initialCardId!,
+        originIdx: g.reorderOriginIdx,
+        currentIdx: g.reorderCurrentIdx,
+        dx,
+        dy,
+      });
+    } else if (g.mode === 'scrub') {
       const hitId = findCardAtPoint(e.clientX, e.clientY, isMultiRow);
       if (hitId && !g.scrubVisited.has(hitId)) {
         g.scrubVisited.add(hitId);
@@ -364,20 +464,42 @@ export function PlayerHand({
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const g = gestureRef.current;
+    clearHoldTimer();
     if (!g.active || g.pointerId !== e.pointerId) return;
 
     const dy = e.clientY - g.startY;
     const wasMode = g.mode;
     const initialId = g.initialCardId;
+    const originIdx = g.reorderOriginIdx;
+    const targetIdx = g.reorderCurrentIdx;
 
     g.active = false;
     g.mode = 'pending';
     setDragLiftY(0);
+    setReorderDrag(null);
 
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       // Ignore if capture already released
+    }
+
+    if (wasMode === 'reorder') {
+      if (
+        onReorderCards &&
+        originIdx >= 0 &&
+        targetIdx >= 0 &&
+        originIdx !== targetIdx &&
+        originIdx < cards.length &&
+        targetIdx < cards.length
+      ) {
+        const nextIds = cards.map((c) => c.id);
+        const [moved] = nextIds.splice(originIdx, 1);
+        nextIds.splice(targetIdx, 0, moved);
+        onReorderCards(nextIds);
+        cardSfx.playCardTap(false);
+      }
+      return;
     }
 
     if (wasMode === 'pending' && initialId) {
@@ -448,29 +570,66 @@ export function PlayerHand({
           const newIdx = newOrderMap.get(card.id);
           const isFreshCard = !dealing && Boolean(freshCardIds?.has(card.id));
           const isFastTake = !dealing && lastActionType === 'take' && newIdx !== undefined;
+          const isDraggingThis = reorderDrag?.cardId === card.id;
+          let visualIdx = idx;
+          if (reorderDrag && !isDraggingThis) {
+            if (
+              reorderDrag.originIdx < reorderDrag.currentIdx &&
+              idx > reorderDrag.originIdx &&
+              idx <= reorderDrag.currentIdx
+            ) {
+              visualIdx = idx - 1;
+            } else if (
+              reorderDrag.originIdx > reorderDrag.currentIdx &&
+              idx >= reorderDrag.currentIdx &&
+              idx < reorderDrag.originIdx
+            ) {
+              visualIdx = idx + 1;
+            }
+          }
+
           const pose =
-            rowLayouts?.[idx] ??
+            rowLayouts?.[visualIdx] ??
             computeFanPose(
-              idx,
+              visualIdx,
               cards.length,
               containerWidth,
               cardWidth,
-              isSelected,
+              isSelected && !reorderDrag,
               isMobileLandscape
             );
-          const playableLiftY = isPlayableHint
-            ? isMobileLandscape
-              ? -8
-              : isMultiRow
-                ? -7
-                : -11
-            : 0;
-          const extraY = isSelected && dragLiftY !== 0 ? dragLiftY : 0;
-          const visualZIndex = computedZIndices[idx] ?? pose.zIndex;
+          const originPose =
+            reorderDrag && isDraggingThis
+              ? rowLayouts?.[reorderDrag.originIdx] ??
+                computeFanPose(
+                  reorderDrag.originIdx,
+                  cards.length,
+                  containerWidth,
+                  cardWidth,
+                  false,
+                  isMobileLandscape
+                )
+              : null;
+          const playableLiftY =
+            isPlayableHint && !reorderDrag
+              ? isMobileLandscape
+                ? -8
+                : isMultiRow
+                  ? -7
+                  : -11
+              : 0;
+          const extraY = isSelected && dragLiftY !== 0 && !reorderDrag ? dragLiftY : 0;
+          const visualZIndex = isDraggingThis ? 999 : pose.zIndex;
+
+          const targetX = originPose ? originPose.x + reorderDrag!.dx : pose.x;
+          const targetY = originPose ? originPose.y + reorderDrag!.dy - 14 : pose.y + playableLiftY + extraY;
+          const targetRotate = isDraggingThis ? 0 : pose.rotate;
 
           return (
             <motion.div
               key={card.id}
+              data-card-id={card.id}
+              data-hand-index={idx}
               ref={(el) => {
                 if (el) cardRefs.current.set(card.id, el);
                 else cardRefs.current.delete(card.id);
@@ -485,50 +644,52 @@ export function PlayerHand({
                       : { x: pose.x, y: pose.y - 24, rotate: pose.rotate, scale: 0.9, opacity: 0 }
               }
               animate={{
-                x: pose.x,
-                y: pose.y + playableLiftY + extraY,
-                rotate: pose.rotate,
-                scale: isSelected ? 1.05 : 1,
+                x: targetX,
+                y: targetY,
+                rotate: targetRotate,
+                scale: isDraggingThis ? 1.07 : isSelected ? 1.05 : 1,
                 opacity: 1,
               }}
               transition={
-                dragLiftY !== 0 && isSelected
-                  ? { type: 'spring', stiffness: 720, damping: 38 }
-                  : dealing
-                    ? {
-                        type: 'spring',
-                        stiffness: 175,
-                        damping: 22,
-                        mass: 1.05,
-                        delay: idx * 0.205,
-                      }
-                    : isFreshCard
+                isDraggingThis
+                  ? { type: 'spring', stiffness: 900, damping: 45 }
+                  : dragLiftY !== 0 && isSelected
+                    ? { type: 'spring', stiffness: 720, damping: 38 }
+                    : dealing
                       ? {
                           type: 'spring',
-                          stiffness: 260,
-                          damping: 24,
+                          stiffness: 175,
+                          damping: 22,
+                          mass: 1.05,
+                          delay: idx * 0.205,
                         }
-                      : isFastTake
+                      : isFreshCard
                         ? {
                             type: 'spring',
-                            stiffness: 620,
-                            damping: 34,
-                            mass: 0.7,
-                            delay: newIdx * 0.035,
+                            stiffness: 260,
+                            damping: 24,
                           }
-                        : {
-                            type: 'spring',
-                            stiffness: 520,
-                            damping: 30,
-                            mass: 0.75,
-                          }
+                        : isFastTake
+                          ? {
+                              type: 'spring',
+                              stiffness: 620,
+                              damping: 34,
+                              mass: 0.7,
+                              delay: newIdx * 0.035,
+                            }
+                          : {
+                              type: 'spring',
+                              stiffness: 520,
+                              damping: 30,
+                              mass: 0.75,
+                            }
               }
               style={{
                 position: 'absolute',
                 bottom: isMobileLandscape ? (isMultiRow ? 6 : 11) : 4,
                 zIndex: visualZIndex,
                 transformOrigin: '50% 140%',
-                cursor: 'pointer',
+                cursor: isDraggingThis ? 'grabbing' : onReorderCards && !dealing ? 'grab' : 'pointer',
               }}
             >
               <PlayingCard
@@ -544,11 +705,13 @@ export function PlayerHand({
                 elevation={isSelected ? 'selected' : 'rest'}
                 pairVisual={pairVisual}
                 className={
-                  isFreshCard && !isSelected
-                    ? 'rounded-[9px] ring-2 ring-amber-300/85 shadow-[0_0_16px_rgba(251,191,36,0.48)]'
-                    : isPlayableHint
-                      ? 'rounded-[9px] ring-2 ring-emerald-300/85 shadow-[0_0_12px_rgba(52,211,153,0.42)]'
-                      : ''
+                  isDraggingThis
+                    ? 'rounded-[9px] ring-2 ring-amber-300 shadow-[0_14px_30px_rgba(251,191,36,0.48)]'
+                    : isFreshCard && !isSelected
+                      ? 'rounded-[9px] ring-2 ring-amber-300/85 shadow-[0_0_16px_rgba(251,191,36,0.48)]'
+                      : isPlayableHint
+                        ? 'rounded-[9px] ring-2 ring-emerald-300/85 shadow-[0_0_12px_rgba(52,211,153,0.42)]'
+                        : ''
                 }
                 badgeText={
                   isMeld

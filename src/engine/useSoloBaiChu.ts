@@ -49,6 +49,23 @@ interface SoloBaiChuInternal {
   botDelayUntil?: number;
   teammateDecisionAsked?: boolean;
   pendingFinishRevealAction?: 'resolve-defend' | 'resolve-take' | 'resume-taking' | 'continue-attack' | null;
+  pendingRoundHold?: { action: 'resolve-defend' | 'resolve-take'; endsAt: number } | null;
+}
+
+function collectSoloSeatTableCards(bc: BaiChuClientState, seatIndex: number): Card[] {
+  const cards: Card[] = [];
+  for (const b of bc.bouts) {
+    if (b.attackerSeatIndex === seatIndex) cards.push(b.attack);
+    if (bc.defenderSeatIndex === seatIndex && b.defense) cards.push(b.defense);
+  }
+  for (const p of bc.pileOnCards) {
+    if (p.fromSeatIndex === seatIndex) cards.push(p.card);
+  }
+  if (cards.length > 0) return cards;
+  const lastBout = bc.bouts[bc.bouts.length - 1];
+  if (lastBout) return [lastBout.defense ?? lastBout.attack];
+  const lastPile = bc.pileOnCards[bc.pileOnCards.length - 1];
+  return lastPile ? [lastPile.card] : [];
 }
 
 const SOLO_SEATS_BASE: Omit<SoloBaiChuSeat, 'cards'>[] = [
@@ -253,6 +270,7 @@ export function useSoloBaiChu(
           botDelayUntil: 0,
           teammateDecisionAsked: false,
           pendingFinishRevealAction: null,
+          pendingRoundHold: null,
         };
 
         if (lastFirst !== null) {
@@ -304,22 +322,7 @@ export function useSoloBaiChu(
       const defIdx = bc.defenderSeatIndex;
       const attIdx = bc.attackerSeatIndex;
 
-      const nextDiscarded = [...cur.discardedCards];
-      if (!took) {
-        for (const b of bc.bouts) {
-          nextDiscarded.push(b.attack);
-          if (b.defense) nextDiscarded.push(b.defense);
-        }
-      } else {
-        const gained: Card[] = [];
-        for (const b of bc.bouts) {
-          gained.push(b.attack);
-          if (b.defense) gained.push(b.defense);
-        }
-        for (const p of bc.pileOnCards) gained.push(p.card);
-        seats[defIdx].cards = sortBaiChu([...seats[defIdx].cards, ...gained], bc.trumpSuit);
-      }
-
+      // Refill non-takers first BEFORE clearing bouts/gained so Nọc-empty finishers get 5s finishReveal
       const refillOrder = getBaiChuRefillOrder({
         isOneVsOne: bc.isOneVsOne,
         activeSeatIndices: bc.activeSeatIndices,
@@ -349,12 +352,67 @@ export function useSoloBaiChu(
         maxDrawn > 0 ? Date.now() + Math.min(4400, 800 + maxDrawn * 580) : 0;
 
       const finishOrder = [...bc.finishOrder];
+      const newlyFinished: number[] = [];
       if (noc.length === 0) {
         for (const idx of refillOrder) {
           if (!finishOrder.includes(idx) && seats[idx].cards.length === 0) {
             finishOrder.push(idx);
+            newlyFinished.push(idx);
           }
         }
+      }
+
+      if (newlyFinished.length > 0 && (bc.bouts.length > 0 || bc.pileOnCards.length > 0)) {
+        const finisher = newlyFinished[0];
+        const revealCards = newlyFinished.flatMap((idx) => collectSoloSeatTableCards(bc, idx));
+        const nextActionKind: 'take' | 'draw' | 'defend' = took
+          ? 'take'
+          : drawnTotal > 0
+            ? 'draw'
+            : 'defend';
+        const nextDrawSeq = drawnTotal > 0 || took ? bc.lastDrawSeq + 1 : bc.lastDrawSeq;
+        return {
+          ...cur,
+          seats,
+          nocDeck: noc,
+          botDelayUntil: nextBotDelayUntil,
+          pendingRoundHold: null,
+          pendingFinishRevealAction: took ? 'resolve-take' : 'resolve-defend',
+          baiChu: {
+            ...bc,
+            trumpCard,
+            activeAttackerSeatIndex: null,
+            allyFeedSeatIndex: null,
+            allyFeedStage: null,
+            finishOrder,
+            lastActionType: nextActionKind,
+            lastDrawSeq: nextDrawSeq,
+            lastTakerSeatIndex: took ? defIdx : null,
+            lastRefillSeats: refillSeats,
+            finishReveal: {
+              seatIndex: finisher,
+              rank: finishOrder.indexOf(finisher) + 1,
+              cards: revealCards,
+              endsAt: Date.now() + 5000,
+            },
+          },
+        };
+      }
+
+      const nextDiscarded = [...cur.discardedCards];
+      if (!took) {
+        for (const b of bc.bouts) {
+          nextDiscarded.push(b.attack);
+          if (b.defense) nextDiscarded.push(b.defense);
+        }
+      } else {
+        const gained: Card[] = [];
+        for (const b of bc.bouts) {
+          gained.push(b.attack);
+          if (b.defense) gained.push(b.defense);
+        }
+        for (const p of bc.pileOnCards) gained.push(p.card);
+        seats[defIdx].cards = sortBaiChu([...seats[defIdx].cards, ...gained], bc.trumpSuit);
       }
 
       const nextActionKind: 'take' | 'draw' | 'defend' = took
@@ -687,7 +745,7 @@ export function useSoloBaiChu(
     if (uniqueIds.length === 0) return;
     cardSfx.playCardPlay(Math.min(4, uniqueIds.length));
     setState((cur) => {
-      if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.baiChu.attackerSeatIndex === null || cur.baiChu.defenderSeatIndex === null) {
+      if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.pendingRoundHold || cur.baiChu.attackerSeatIndex === null || cur.baiChu.defenderSeatIndex === null) {
         return cur;
       }
       const undefendedCount = cur.baiChu.bouts.filter((b) => !b.defense).length;
@@ -813,6 +871,7 @@ export function useSoloBaiChu(
         cur.baiChu.isOneVsOne ||
         cur.baiChu.phase !== 'playing' ||
         cur.baiChu.finishReveal ||
+        cur.pendingRoundHold ||
         cur.baiChu.allyFeedSeatIndex != null ||
         cur.baiChu.bouts.length === 0 ||
         cur.baiChu.bouts.some((b) => !b.defense)
@@ -848,7 +907,7 @@ export function useSoloBaiChu(
     (defenses: { boutId?: string; cardId: string }[]) => {
       if (defenses.length === 0) return;
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.baiChu.defenderSeatIndex === null || !cur.baiChu.trumpSuit) return cur;
+        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.pendingRoundHold || cur.baiChu.defenderSeatIndex === null || !cur.baiChu.trumpSuit) return cur;
         const defIdx = cur.baiChu.defenderSeatIndex;
         const defSeat = cur.seats[defIdx];
 
@@ -948,7 +1007,16 @@ export function useSoloBaiChu(
                 },
               };
             }
-            return resolveAfterDefenseOrTake(nextState, false);
+            return {
+              ...nextState,
+              pendingRoundHold: { action: 'resolve-defend', endsAt: Date.now() + 1600 },
+              baiChu: {
+                ...nextState.baiChu,
+                activeAttackerSeatIndex: null,
+                allyFeedSeatIndex: null,
+                allyFeedStage: null,
+              },
+            };
           }
           if (attackers.length === 0) {
             const teamPhase =
@@ -976,7 +1044,16 @@ export function useSoloBaiChu(
                 },
               };
             }
-            return resolveAfterDefenseOrTake(nextState, false);
+            return {
+              ...nextState,
+              pendingRoundHold: { action: 'resolve-defend', endsAt: Date.now() + 1600 },
+              baiChu: {
+                ...nextState.baiChu,
+                activeAttackerSeatIndex: null,
+                allyFeedSeatIndex: null,
+                allyFeedStage: null,
+              },
+            };
           }
           const spotlight =
             cur.baiChu.attackerSeatIndex !== null &&
@@ -1001,7 +1078,7 @@ export function useSoloBaiChu(
   const doneAttack = useCallback(
     (seatIndex: number) => {
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.baiChu.bouts.length === 0) return cur;
+        if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.pendingRoundHold || cur.baiChu.bouts.length === 0) return cur;
         if (cur.baiChu.bouts.some((b) => !b.defense)) return cur;
 
         if (cur.baiChu.allyFeedSeatIndex === seatIndex) {
@@ -1089,6 +1166,7 @@ export function useSoloBaiChu(
           !cur ||
           cur.baiChu.phase !== 'playing' ||
           cur.baiChu.finishReveal ||
+          cur.pendingRoundHold ||
           cur.baiChu.isOneVsOne ||
           cur.baiChu.finishOrder.length > 0 ||
           cur.baiChu.defenderSeatIndex === null ||
@@ -1126,6 +1204,7 @@ export function useSoloBaiChu(
           !cur ||
           cur.baiChu.phase !== 'playing' ||
           cur.baiChu.finishReveal ||
+          cur.pendingRoundHold ||
           cur.baiChu.defenderSeatIndex === null ||
           cur.baiChu.allyFeedSeatIndex == null ||
           cur.baiChu.allyFeedStage !== 'asking'
@@ -1156,7 +1235,7 @@ export function useSoloBaiChu(
 
   const takeCards = useCallback(() => {
     setState((cur) => {
-      if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.bouts.length === 0) return cur;
+      if (!cur || cur.baiChu.phase !== 'playing' || cur.baiChu.finishReveal || cur.pendingRoundHold || cur.baiChu.bouts.length === 0) return cur;
       if (!cur.baiChu.bouts.some((b) => !b.defense)) return cur;
       onFx('baichu', 'ÔM BÀI!', 'Gửi thêm bài cùng cấp · Bấm Xong khi hoàn tất');
       const next: SoloBaiChuInternal = {
@@ -1180,12 +1259,15 @@ export function useSoloBaiChu(
           (next.seats[i].isBot && !next.seats[i].cards.some((c) => ranks.has(c.rank)))
       );
       if (autoDone.length === others.length) {
-        return resolveAfterDefenseOrTake(next, true);
+        return {
+          ...next,
+          pendingRoundHold: { action: 'resolve-take', endsAt: Date.now() + 1200 },
+        };
       }
       next.baiChu.pileOnDone = autoDone;
       return next;
     });
-  }, [onFx, resolveAfterDefenseOrTake]);
+  }, [onFx]);
 
   const pileOnCards = useCallback(
     (seatIndex: number, cardIds: string[]) => {
@@ -1193,7 +1275,7 @@ export function useSoloBaiChu(
       if (uniqueIds.length === 0) return;
       cardSfx.playCardPlay(Math.min(4, uniqueIds.length));
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'taking' || cur.baiChu.finishReveal) return cur;
+        if (!cur || cur.baiChu.phase !== 'taking' || cur.baiChu.finishReveal || cur.pendingRoundHold) return cur;
         const seat = cur.seats[seatIndex];
         const cards = uniqueIds
           .map((id) => seat.cards.find((c) => c.id === id))
@@ -1256,19 +1338,23 @@ export function useSoloBaiChu(
           };
         }
         if (others.every((i) => done.has(i))) {
-          return resolveAfterDefenseOrTake(next, true);
+          return {
+            ...next,
+            pendingRoundHold: { action: 'resolve-take', endsAt: Date.now() + 1600 },
+            baiChu: { ...next.baiChu, pileOnDone: Array.from(done) },
+          };
         }
         next.baiChu.pileOnDone = Array.from(done);
         return next;
       });
     },
-    [resolveAfterDefenseOrTake]
+    []
   );
 
   const donePile = useCallback(
     (seatIndex: number) => {
       setState((cur) => {
-        if (!cur || cur.baiChu.phase !== 'taking' || cur.baiChu.finishReveal) return cur;
+        if (!cur || cur.baiChu.phase !== 'taking' || cur.baiChu.finishReveal || cur.pendingRoundHold) return cur;
         const done = Array.from(new Set([...cur.baiChu.pileOnDone, seatIndex]));
         const others = cur.baiChu.activeSeatIndices.filter(
           (i) => i !== cur.baiChu.defenderSeatIndex && !cur.baiChu.finishOrder.includes(i) && cur.seats[i].cards.length > 0
@@ -1402,6 +1488,19 @@ export function useSoloBaiChu(
             return cleared;
           }
           return resolveAfterDefenseOrTake(cleared, false);
+        });
+      }, msLeft);
+      return;
+    }
+
+    if (state.pendingRoundHold) {
+      const msLeft = Math.max(0, state.pendingRoundHold.endsAt - Date.now());
+      timerRef.current = window.setTimeout(() => {
+        setState((cur) => {
+          if (!cur || !cur.pendingRoundHold) return cur;
+          const action = cur.pendingRoundHold.action;
+          const cleared: SoloBaiChuInternal = { ...cur, pendingRoundHold: null };
+          return resolveAfterDefenseOrTake(cleared, action === 'resolve-take');
         });
       }, msLeft);
       return;

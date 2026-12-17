@@ -69,14 +69,22 @@ import {
   getBaiChuSeatCombatRole,
   isBaiChuSeatActingNow,
 } from './BaiChuAttackFxOverlay';
-import { BaiChuCenter } from './BaiChuCenter';
+import {
+  BaiChuCenter,
+  BaiChuCornerStatus,
+  BaiChuNocCorner,
+} from './BaiChuCenter';
 import { DrawRevealOverlay } from './DrawRevealOverlay';
 import { FxCanvas } from './FxCanvas';
 import {
   BaiChuAutoFinishBanner,
   BaiChuTacticalDock,
   readBaiChuAutoFinishPref,
+  readBaiChuMinimalHudPref,
+  readBaiChuShowHintsPref,
   writeBaiChuAutoFinishPref,
+  writeBaiChuMinimalHudPref,
+  writeBaiChuShowHintsPref,
 } from './BaiChuTacticalControls';
 import { useBaiChuAutoFinish } from '../hooks/useBaiChuAutoFinish';
 import { MobileLandscapeGuard } from './MobileLandscapeGuard';
@@ -137,6 +145,8 @@ export function OnlineRoomTable({
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [endedModalDismissed, setEndedModalDismissed] = useState(false);
   const [autoFinishEmpty, setAutoFinishEmpty] = useState<boolean>(() => readBaiChuAutoFinishPref());
+  const [showCardHints, setShowCardHints] = useState<boolean>(() => readBaiChuShowHintsPref());
+  const [minimalHud, setMinimalHud] = useState<boolean>(() => readBaiChuMinimalHudPref());
 
   useEffect(() => {
     if (room.phase !== 'ended') {
@@ -422,6 +432,36 @@ export function OnlineRoomTable({
     undefendedCount === 0;
   const isBcDefender =
     !isSpectator && bc !== null && !bc.finishReveal && bc.phase === 'playing' && bc.defenderSeatIndex === myIdx;
+  const undefendedBouts = useMemo(() => (bc ? bc.bouts.filter((b) => !b.defense) : []), [bc]);
+
+  const bcCanDefendAll = useMemo(() => {
+    if (
+      room.mode !== 'baichu' ||
+      !bc ||
+      !bc.trumpSuit ||
+      !isBcDefender ||
+      undefendedBouts.length === 0
+    ) {
+      return true;
+    }
+    const suit = bc.trumpSuit;
+    if (
+      undefendedBouts.some((b) => !myCards.some((c) => canDefendBaiChu(b.attack, c, suit)))
+    ) {
+      return false;
+    }
+    if (undefendedBouts.length > 6) {
+      return true;
+    }
+    return findOptimalBaiChuDefensePairs(
+      myCards,
+      undefendedBouts,
+      suit,
+      getTableRankSet(bc.bouts, bc.pileOnCards),
+      room.nocCount
+    ).canDefendAll;
+  }, [room.mode, bc, isBcDefender, undefendedBouts, myCards, room.nocCount]);
+
   const isBcTakingParticipant =
     !isSpectator &&
     bc !== null &&
@@ -456,6 +496,19 @@ export function OnlineRoomTable({
     }
     if (
       bc.phase === 'playing' &&
+      isBcDefender &&
+      undefendedBouts.length > 0 &&
+      defensePairs.length === 0 &&
+      !bcCanDefendAll
+    ) {
+      return {
+        key: `def-take:${room.roundKey}:${bc.attackerSeatIndex}:${bc.defenderSeatIndex}:${bc.bouts[0]?.id ?? ''}:${undefendedBouts.length}:${myIdx}`,
+        event: 'baichu:take' as const,
+        kind: 'take' as const,
+      };
+    }
+    if (
+      bc.phase === 'playing' &&
       undefendedCount === 0 &&
       isMyActiveAttack &&
       bc.bouts.length > 0 &&
@@ -465,18 +518,21 @@ export function OnlineRoomTable({
       return {
         key: `atk:${room.roundKey}:${bc.bouts.length}:${bc.attackerSeatIndex}:${myIdx}`,
         event: 'baichu:done-attack' as const,
+        kind: 'done' as const,
       };
     }
     if (bc.phase === 'playing' && undefendedCount === 0 && isMyAllyCanAsk && !canMyAllyFeedMatch) {
       return {
         key: `ally:${room.roundKey}:${bc.bouts.length}:${myIdx}`,
         event: 'baichu:done-attack' as const,
+        kind: 'done' as const,
       };
     }
     if (bc.phase === 'taking' && isBcTakingParticipant && !canMyPileOnMatch) {
       return {
         key: `take:${room.roundKey}:${bc.bouts.length}:${bc.defenderSeatIndex}:${myIdx}`,
         event: 'baichu:done-pile' as const,
+        kind: 'done' as const,
       };
     }
     return null;
@@ -486,6 +542,10 @@ export function OnlineRoomTable({
     room.mode,
     room.roundKey,
     bc,
+    isBcDefender,
+    undefendedBouts,
+    defensePairs.length,
+    bcCanDefendAll,
     undefendedCount,
     isMyActiveAttack,
     isMyCoAttackDone,
@@ -528,8 +588,6 @@ export function OnlineRoomTable({
     enabled: drawRevealEnabled,
     trumpSuit: bc?.trumpSuit ?? null,
   });
-
-  const undefendedBouts = useMemo(() => (bc ? bc.bouts.filter((b) => !b.defense) : []), [bc]);
 
   useEffect(() => {
     if (!isBcDefender || undefendedBouts.length === 0) {
@@ -935,10 +993,31 @@ export function OnlineRoomTable({
     setCustomOrderIds(sorted.map((c) => c.id));
   };
 
+  const toggleSelectedSuggestion = (cardIdsToSuggest: string[]): boolean => {
+    if (cardIdsToSuggest.length === 0) return false;
+    const isSameSelection =
+      selectedIds.size === cardIdsToSuggest.length &&
+      cardIdsToSuggest.every((id) => selectedIds.has(id));
+    if (isSameSelection) {
+      setSelectedIds(new Set());
+      cardSfx.playCardTap(false);
+      return true;
+    }
+    setSelectedIds(new Set(cardIdsToSuggest));
+    cardSfx.playCardTap(true);
+    return true;
+  };
+
   const handleHint = () => {
     cardSfx.unlock();
     if (room.mode === 'baichu' && bc && bc.trumpSuit) {
       if (isBcDefender && undefendedBouts.length > 0) {
+        if (defensePairs.length > 0) {
+          setDefensePairs([]);
+          setSelectedBoutId(null);
+          cardSfx.playCardTap(false);
+          return;
+        }
         const res = findOptimalBaiChuDefensePairs(
           myCards,
           undefendedBouts,
@@ -972,16 +1051,14 @@ export function OnlineRoomTable({
         );
       }
       if (suggested.length > 0) {
-        setSelectedIds(new Set(suggested.map((c) => c.id)));
-        cardSfx.playCardTap(true);
+        toggleSelectedSuggestion(suggested.map((c) => c.id));
       }
       return;
     }
     if (room.mode === 'phom') {
       const discard = pickBotPhomDiscard(myCards, seatBottom?.eatenIds ?? []);
       if (discard) {
-        setSelectedIds(new Set([discard.id]));
-        cardSfx.playCardTap(true);
+        toggleSelectedSuggestion([discard.id]);
       }
       return;
     }
@@ -990,8 +1067,7 @@ export function OnlineRoomTable({
       room.currentTrick.length > 0 && room.lastPlaySeatIndex !== myIdx ? room.currentTrick : null;
     const suggestion = pickBotMove(myCards, prev, room.mode);
     if (suggestion) {
-      setSelectedIds(new Set(suggestion.map((c) => c.id)));
-      cardSfx.playCardTap(true);
+      toggleSelectedSuggestion(suggestion.map((c) => c.id));
     } else if (canPass) {
       emitAck('game:pass');
     }
@@ -1023,6 +1099,102 @@ export function OnlineRoomTable({
     emitAck('game:play', { cardIds: selectedCards.map((c) => c.id) });
     setSelectedIds(new Set());
   };
+
+  // Desktop keyboard shortcuts (S, G/H, Space/Enter, X/Q, F, B, Esc)
+  const shortcutRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+  shortcutRef.current = (e: KeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (room.phase !== 'playing' || isSpectator || chatOpen || leaveConfirmOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+
+    const key = e.key.toLowerCase();
+    if (key === 'escape') {
+      if (selectedIds.size > 0 || defensePairs.length > 0) {
+        e.preventDefault();
+        setSelectedIds(new Set());
+        setDefensePairs([]);
+        setSelectedBoutId(null);
+      }
+      return;
+    }
+    if (key === 's') {
+      e.preventDefault();
+      handleSortHand();
+      return;
+    }
+    if (key === 'g' || key === 'h') {
+      const hintEnabled =
+        room.mode === 'baichu'
+          ? isMyActiveAttack || isMyAllyApproved || isBcDefender || isBcTakingParticipant
+          : isMyTurn;
+      if (hintEnabled) {
+        e.preventDefault();
+        handleHint();
+      }
+      return;
+    }
+    if (key === 'b' && autoFinish.active) {
+      e.preventDefault();
+      autoFinish.holdBluff();
+      return;
+    }
+    if (key === 'f' && room.mode === 'baichu' && isMyAllyCanAsk && canMyAllyFeedMatch) {
+      e.preventDefault();
+      emitAck('baichu:ally-ask');
+      return;
+    }
+    if (key === ' ' || key === 'enter') {
+      if (target && target.tagName === 'BUTTON' && key === 'enter') return;
+      if (canPlaySelected) {
+        e.preventDefault();
+        handlePlay();
+      } else if (room.mode === 'phom' && isMyTurn && room.phomPhase === 'draw' && room.nocCount > 0) {
+        e.preventDefault();
+        emitAck('phom:draw');
+      }
+      return;
+    }
+    if (key === 'x' || key === 'q') {
+      if (room.mode === 'baichu' && bc) {
+        if (isBcDefender && bc.bouts.some((b) => !b.defense)) {
+          e.preventDefault();
+          emitAck('baichu:take');
+        } else if (
+          isMyActiveAttack &&
+          !isMyCoAttackDone &&
+          bc.bouts.length > 0 &&
+          undefendedCount === 0
+        ) {
+          e.preventDefault();
+          emitAck('baichu:done-attack');
+        } else if (isMyAllyCanAsk || isMyAllyApproved) {
+          e.preventDefault();
+          emitAck('baichu:done-attack');
+        } else if (isBcTakingParticipant && !bc.pileOnDone.includes(myIdx)) {
+          e.preventDefault();
+          emitAck('baichu:done-pile');
+        }
+      } else if (canPass) {
+        e.preventDefault();
+        emitAck('game:pass');
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => shortcutRef.current?.(e);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const toSeatDisplay = (s: ClientSeatView | null, teamBadge?: { label: string; tone: 'ally' | 'enemy' | 'done' }) =>
     s
@@ -1156,20 +1328,68 @@ export function OnlineRoomTable({
                   setAutoFinishEmpty(next);
                   writeBaiChuAutoFinishPref(next);
                 }}
+                showHints={showCardHints}
+                onToggleShowHints={() => {
+                  const next = !showCardHints;
+                  setShowCardHints(next);
+                  writeBaiChuShowHintsPref(next);
+                }}
+                minimalHud={minimalHud}
+                onToggleMinimalHud={() => {
+                  const next = !minimalHud;
+                  setMinimalHud(next);
+                  writeBaiChuMinimalHudPref(next);
+                }}
               />
             )}
 
-          {/* Optional Turn Countdown Pill (when host sets turn timer) */}
-          {turnSecondsLeft !== null && room.phase === 'playing' && (
-            <div
-              className={`pointer-events-none absolute right-3 top-2.5 z-20 flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold shadow backdrop-blur-md mland:right-2.5 mland:top-1.5 mland:text-[10px] ${
-                turnSecondsLeft <= 5
-                  ? 'animate-pulse border-rose-400/80 bg-rose-950/90 text-rose-200'
-                  : 'border-amber-300/50 bg-black/65 text-amber-200'
-              }`}
-            >
-              <Clock className="h-3 w-3" />
-              <span>{turnSecondsLeft}s</span>
+          {room.phase === 'playing' &&
+            room.mode === 'baichu' &&
+            bc &&
+            (bc.phase === 'playing' || bc.phase === 'taking') && (
+              <div
+                className={`pointer-events-none absolute left-2.5 z-20 sm:left-3 ${
+                  isSpectator
+                    ? 'top-2.5 mland:top-10'
+                    : 'top-11 sm:top-11 mland:top-[70px]'
+                }`}
+              >
+                <BaiChuCornerStatus
+                  baiChu={bc}
+                  mySeatIndex={isSpectator ? -1 : myIdx}
+                  seatNames={room.seats.map((s) =>
+                    s ? (s.botControlled ? `${s.name} (Bot hộ)` : s.name) : null
+                  )}
+                  seatCardCounts={seatCardCounts}
+                  minimalHud={minimalHud}
+                />
+              </div>
+            )}
+
+          {/* Top-Right Corner: Turn Timer + Bai Chu Nọc Stack & Trump */}
+          {((turnSecondsLeft !== null && room.phase === 'playing') ||
+            (room.phase === 'playing' && room.mode === 'baichu' && bc)) && (
+            <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 flex flex-col items-end gap-1.5 sm:right-3.5 sm:top-3 mland:right-2.5 mland:top-1.5">
+              {turnSecondsLeft !== null && room.phase === 'playing' && (
+                <div
+                  className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold shadow backdrop-blur-md mland:text-[10px] ${
+                    turnSecondsLeft <= 5
+                      ? 'animate-pulse border-rose-400/80 bg-rose-950/90 text-rose-200'
+                      : 'border-amber-300/50 bg-black/65 text-amber-200'
+                  }`}
+                >
+                  <Clock className="h-3 w-3" />
+                  <span>{turnSecondsLeft}s</span>
+                </div>
+              )}
+              {room.phase === 'playing' && room.mode === 'baichu' && bc && (
+                <BaiChuNocCorner
+                  baiChu={bc}
+                  nocCount={room.nocCount}
+                  fourColor={fourColor}
+                  minimalHud={minimalHud}
+                />
+              )}
             </div>
           )}
 
@@ -1362,6 +1582,7 @@ export function OnlineRoomTable({
                   selectedBoutId={activeTargetBout?.id ?? null}
                   boutPairMap={isBcDefender ? boutPairMap : undefined}
                   fxEvent={visibleFx}
+                  minimalHud={minimalHud}
                   onSelectBout={handleSelectBout}
                   onReadyDraw={() => emitAck('baichu:ready-draw')}
                   onPickDraw={(num) => emitAck('baichu:pick-draw', { number: num })}
@@ -1538,7 +1759,11 @@ export function OnlineRoomTable({
 
             {!isSpectator && room.phase !== 'waiting' && myCards.length > 0 && (
               <>
-                <BaiChuAutoFinishBanner autoFinish={autoFinish} />
+                <BaiChuAutoFinishBanner
+                  autoFinish={autoFinish}
+                  kind={autoFinishSpec?.kind ?? 'done'}
+                  minimalHud={minimalHud}
+                />
                 <PlayerHand
                   cards={visibleMyCards}
                   selectedIds={selectedIds}
@@ -1553,8 +1778,16 @@ export function OnlineRoomTable({
                   freshCardIds={freshGlowIds}
                   lastActionType={bc?.lastActionType ?? null}
                   canFlickPlay={canPlaySelected}
-                  comboHint={autoFinish.active || autoFinish.held ? null : comboHint}
-                  playableCardIds={baiChuPlayableIds}
+                  comboHint={
+                    autoFinish.active || autoFinish.held
+                      ? null
+                      : minimalHud
+                        ? comboHint?.valid === false
+                          ? comboHint
+                          : null
+                        : comboHint
+                  }
+                  playableCardIds={showCardHints ? baiChuPlayableIds : null}
                   onQuickPlayCard={handleQuickPlayCard}
                   onToggleCard={(cardId) => {
                   if (room.mode === 'baichu' && isBcDefender && bc?.trumpSuit) {
@@ -1583,6 +1816,7 @@ export function OnlineRoomTable({
                   });
                 }}
                 onSetSelection={setSelectedIds}
+                onReorderCards={(ids) => setCustomOrderIds(ids)}
                 onFlickPlay={handlePlay}
                 />
               </>
@@ -1745,10 +1979,14 @@ export function OnlineRoomTable({
                 type="button"
                 onClick={handleSortHand}
                 aria-label="Xếp bài"
+                title="Xếp bài tự động (Phím S) · Nhấn giữ & kéo lá bài để tự sắp xếp"
                 className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-stone-100 backdrop-blur-md mland:min-h-[34px] mland:px-2 mland:py-1 mland:text-[11px]"
               >
                 <ArrowUpDown className="h-3.5 w-3.5 text-amber-300" />
                 <span className="hidden sm:inline mland:hidden">Xếp bài</span>
+                <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                  S
+                </kbd>
               </button>
 
               {(selectedIds.size > 0 || defensePairs.length > 0) && (
@@ -1757,11 +1995,16 @@ export function OnlineRoomTable({
                   onClick={() => {
                     setSelectedIds(new Set());
                     setDefensePairs([]);
+                    setSelectedBoutId(null);
                   }}
                   aria-label="Bỏ chọn"
+                  title="Bỏ chọn (Phím Esc)"
                   className="interactive-btn flex min-h-[42px] items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2.5 py-2 text-xs font-semibold text-stone-300 mland:min-h-[34px] mland:py-1"
                 >
                   <X className="h-3.5 w-3.5" />
+                  <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                    Esc
+                  </kbd>
                 </button>
               )}
 
@@ -1774,10 +2017,14 @@ export function OnlineRoomTable({
                     : !isMyTurn
                 }
                 aria-label="Gợi ý"
+                title="Bật/tắt gợi ý chọn bài (Phím G)"
                 className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 disabled:opacity-40 mland:min-h-[34px] mland:px-2 mland:py-1 mland:text-[11px]"
               >
                 <Lightbulb className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline mland:hidden">Gợi ý</span>
+                <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                  G
+                </kbd>
               </button>
 
               {room.mode === 'baichu' && bc ? (
@@ -1787,22 +2034,30 @@ export function OnlineRoomTable({
                       <button
                         type="button"
                         onClick={() => emitAck('baichu:take')}
+                        title="Ôm bài (Phím X)"
                         className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-400/45 bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                       >
                         <Hand className="h-3.5 w-3.5" />
                         <span>Ôm bài</span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          X
+                        </kbd>
                       </button>
 
                       <button
                         type="button"
                         onClick={handlePlay}
                         disabled={!canPlaySelected}
+                        title="Đỡ bài (Phím Space)"
                         className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                       >
                         <Shield className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                         <span>
                           {defensePairs.length > 1 ? `Đỡ bài (${defensePairs.length})` : 'Đỡ bài'}
                         </span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          Space
+                        </kbd>
                       </button>
                     </>
                   )}
@@ -1820,6 +2075,7 @@ export function OnlineRoomTable({
                           <button
                             type="button"
                             onClick={() => emitAck('baichu:done-attack')}
+                            title="Xong lượt (Phím X)"
                             className={`interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-2 text-xs font-bold mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px] ${
                               !canAttackerAddMore
                                 ? 'animate-pulse border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 text-stone-950 shadow-[0_0_18px_rgba(16,185,129,0.45)]'
@@ -1828,6 +2084,9 @@ export function OnlineRoomTable({
                           >
                             <Check className="h-3.5 w-3.5" />
                             <span>Xong lượt</span>
+                            <kbd className="hidden rounded border border-current/25 bg-black/20 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                              X
+                            </kbd>
                           </button>
                         )
                       )}
@@ -1837,12 +2096,16 @@ export function OnlineRoomTable({
                           type="button"
                           onClick={handlePlay}
                           disabled={!canPlaySelected}
+                          title="Tấn công (Phím Space)"
                           className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                         >
                           <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                           <span>
                             {selectedCards.length > 1 ? `Tấn công (${selectedCards.length})` : 'Tấn công'}
                           </span>
+                          <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                            Space
+                          </kbd>
                         </button>
                       )}
                     </>
@@ -1853,6 +2116,7 @@ export function OnlineRoomTable({
                       <button
                         type="button"
                         onClick={() => emitAck('baichu:done-attack')}
+                        title="Kết thúc đợt (Phím X)"
                         className={`interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px] ${
                           !canMyAllyFeedMatch ? 'animate-pulse' : ''
                         }`}
@@ -1860,17 +2124,24 @@ export function OnlineRoomTable({
                         <Check className="h-3.5 w-3.5" />
                         <span className="mland:hidden">Kết thúc đợt</span>
                         <span className="hidden mland:inline">Xong đợt</span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          X
+                        </kbd>
                       </button>
 
                       <button
                         type="button"
                         disabled={!canMyAllyFeedMatch}
                         onClick={() => emitAck('baichu:ally-ask')}
+                        title="Hỏi tấn đồng đội (Phím F)"
                         className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                       >
                         <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                         <span className="mland:hidden">Hỏi tấn đồng đội</span>
                         <span className="hidden mland:inline">Hỏi xả bài</span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          F
+                        </kbd>
                       </button>
                     </>
                   )}
@@ -1880,17 +2151,22 @@ export function OnlineRoomTable({
                       <button
                         type="button"
                         onClick={() => emitAck('baichu:done-attack')}
+                        title="Kết thúc đợt (Phím X)"
                         className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-stone-400/45 bg-stone-800/90 px-3 py-2 text-xs font-bold text-stone-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                       >
                         <Check className="h-3.5 w-3.5" />
                         <span className="mland:hidden">Thôi · Kết thúc đợt</span>
                         <span className="hidden mland:inline">Thôi · Xong</span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          X
+                        </kbd>
                       </button>
 
                       <button
                         type="button"
                         onClick={handlePlay}
                         disabled={!canPlaySelected}
+                        title="Tấn đồng đội (Phím Space)"
                         className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                       >
                         <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
@@ -1899,6 +2175,9 @@ export function OnlineRoomTable({
                             ? `Tấn đồng đội (${selectedCards.length})`
                             : 'Tấn đồng đội'}
                         </span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          Space
+                        </kbd>
                       </button>
                     </>
                   )}
@@ -1909,22 +2188,30 @@ export function OnlineRoomTable({
                         type="button"
                         onClick={handlePlay}
                         disabled={!canPlaySelected}
+                        title="Gửi ôm (Phím Space)"
                         className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3.5 mland:py-1 mland:text-[11px]"
                       >
                         <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
                         <span>
                           {selectedCards.length > 1 ? `Gửi ôm (${selectedCards.length})` : 'Gửi ôm'}
                         </span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          Space
+                        </kbd>
                       </button>
 
                       {!bc.pileOnDone.includes(myIdx) && (
                         <button
                           type="button"
                           onClick={() => emitAck('baichu:done-pile')}
+                          title="Xong gửi ôm (Phím X)"
                           className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                         >
                           <Check className="h-3.5 w-3.5" />
                           <span>Xong</span>
+                          <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                            X
+                          </kbd>
                         </button>
                       )}
                     </>
@@ -1936,16 +2223,21 @@ export function OnlineRoomTable({
                     type="button"
                     onClick={() => emitAck('game:pass')}
                     disabled={!canPass}
+                    title="Bỏ lượt (Phím X)"
                     className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-stone-400/30 bg-stone-800/80 px-3 py-2 text-xs font-bold text-stone-200 disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                   >
                     <SkipForward className="h-3.5 w-3.5" />
                     <span>Bỏ lượt</span>
+                    <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                      X
+                    </kbd>
                   </button>
 
                   <button
                     type="button"
                     onClick={handlePlay}
                     disabled={!canPlaySelected}
+                    title="Đánh bài (Phím Space)"
                     className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] via-[#e5be67] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase tracking-wide text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
                   >
                     <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
@@ -1954,6 +2246,9 @@ export function OnlineRoomTable({
                         ? `Đánh ${bottomEvaluation.label}`
                         : 'Đánh bài'}
                     </span>
+                    <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                      Space
+                    </kbd>
                   </button>
                 </>
               ) : (

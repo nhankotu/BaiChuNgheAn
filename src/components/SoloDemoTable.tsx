@@ -47,6 +47,7 @@ import {
   pickBotBaiChuAttackWave,
   pickBotBaiChuPileOnWave,
   pruneDefensePairs,
+  sortBaiChu,
   toggleDefensePairForCard,
   type DefensePair,
 } from '../engine/baiChu';
@@ -59,14 +60,22 @@ import {
   getBaiChuSeatCombatRole,
   isBaiChuSeatActingNow,
 } from './BaiChuAttackFxOverlay';
-import { BaiChuCenter } from './BaiChuCenter';
+import {
+  BaiChuCenter,
+  BaiChuCornerStatus,
+  BaiChuNocCorner,
+} from './BaiChuCenter';
 import { DrawRevealOverlay } from './DrawRevealOverlay';
 import { FxCanvas } from './FxCanvas';
 import {
   BaiChuAutoFinishBanner,
   BaiChuTacticalDock,
   readBaiChuAutoFinishPref,
+  readBaiChuMinimalHudPref,
+  readBaiChuShowHintsPref,
   writeBaiChuAutoFinishPref,
+  writeBaiChuMinimalHudPref,
+  writeBaiChuShowHintsPref,
 } from './BaiChuTacticalControls';
 import { useBaiChuAutoFinish } from '../hooks/useBaiChuAutoFinish';
 import { MobileLandscapeGuard } from './MobileLandscapeGuard';
@@ -151,7 +160,10 @@ export function SoloDemoTable({
   const [shakeSeq, setShakeSeq] = useState(0);
   const [winnerInfo, setWinnerInfo] = useState<{ seatId: SeatId; name: string; reason: string } | null>(null);
   const [endedModalDismissed, setEndedModalDismissed] = useState(false);
+  const [customOrderIds, setCustomOrderIds] = useState<string[] | null>(null);
   const [autoFinishEmpty, setAutoFinishEmpty] = useState<boolean>(() => readBaiChuAutoFinishPref());
+  const [showCardHints, setShowCardHints] = useState<boolean>(() => readBaiChuShowHintsPref());
+  const [minimalHud, setMinimalHud] = useState<boolean>(() => readBaiChuMinimalHudPref());
 
   const timersRef = useRef<number[]>([]);
   const fxIdRef = useRef(1);
@@ -213,6 +225,7 @@ export function SoloDemoTable({
       clearAllTimers();
       setSelectedIds(new Set());
       setSelectedBoutId(null);
+      setCustomOrderIds(null);
       if (targetMode === 'baichu') {
         const wasBaiChu = modeRef.current === 'baichu';
         setMode('baichu');
@@ -291,8 +304,18 @@ export function SoloDemoTable({
     () => (bcState ? bcState.seats.map((s) => s.cards.length) : [0, 0, 0, 0]),
     [bcState]
   );
-  const activeBottomCards =
+  const rawBottomCards =
     mode === 'baichu' && bcState ? bcState.seats[0].cards : seats.bottom.cards;
+  const activeBottomCards = useMemo(() => {
+    if (!customOrderIds) return rawBottomCards;
+    const byId = new Map(rawBottomCards.map((c) => [c.id, c]));
+    const ordered = customOrderIds
+      .map((id) => byId.get(id))
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+    const seen = new Set(ordered.map((c) => c.id));
+    const extras = rawBottomCards.filter((c) => !seen.has(c.id));
+    return [...ordered, ...extras];
+  }, [rawBottomCards, customOrderIds]);
 
   const bottomSeat = seats.bottom;
   const selectedCards = useMemo(
@@ -409,6 +432,37 @@ export function SoloDemoTable({
     trumpSuit: bc?.trumpSuit ?? null,
   });
   const isBcDefender = bc !== null && !bc.finishReveal && bc.phase === 'playing' && bc.defenderSeatIndex === 0;
+  const undefendedBouts = useMemo(() => (bc ? bc.bouts.filter((b) => !b.defense) : []), [bc]);
+
+  const bcCanDefendAll = useMemo(() => {
+    if (
+      mode !== 'baichu' ||
+      !bc ||
+      !bc.trumpSuit ||
+      !isBcDefender ||
+      undefendedBouts.length === 0
+    ) {
+      return true;
+    }
+    const suit = bc.trumpSuit;
+    if (
+      undefendedBouts.some((b) => !activeBottomCards.some((c) => canDefendBaiChu(b.attack, c, suit)))
+    ) {
+      return false;
+    }
+    if (undefendedBouts.length > 6) {
+      return true;
+    }
+    return findOptimalBaiChuDefensePairs(
+      activeBottomCards,
+      undefendedBouts,
+      suit,
+      getTableRankSet(bc.bouts, bc.pileOnCards),
+      bcState?.nocDeck.length ?? 0,
+      bcState?.discardedCards ?? []
+    ).canDefendAll;
+  }, [mode, bc, isBcDefender, undefendedBouts, activeBottomCards, bcState?.nocDeck.length, bcState?.discardedCards]);
+
   const isBcTakingParticipant =
     bc !== null &&
     !bc.finishReveal &&
@@ -430,6 +484,19 @@ export function SoloDemoTable({
     }
     if (
       bc.phase === 'playing' &&
+      isBcDefender &&
+      undefendedBouts.length > 0 &&
+      defensePairs.length === 0 &&
+      !bcCanDefendAll
+    ) {
+      return {
+        key: `solo-def-take:${roundKey}:${bc.attackerSeatIndex}:${bc.defenderSeatIndex}:${bc.bouts[0]?.id ?? ''}:${undefendedBouts.length}`,
+        action: 'take' as const,
+        kind: 'take' as const,
+      };
+    }
+    if (
+      bc.phase === 'playing' &&
       undefendedCount === 0 &&
       isBcMyActiveAttack &&
       bc.bouts.length > 0 &&
@@ -439,18 +506,21 @@ export function SoloDemoTable({
       return {
         key: `solo-atk:${roundKey}:${bc.bouts.length}:${bc.attackerSeatIndex}`,
         action: 'done-attack' as const,
+        kind: 'done' as const,
       };
     }
     if (bc.phase === 'playing' && undefendedCount === 0 && isBcMyAllyCanAsk && !canBcAllyFeedMatch) {
       return {
         key: `solo-ally:${roundKey}:${bc.bouts.length}`,
         action: 'done-attack' as const,
+        kind: 'done' as const,
       };
     }
     if (bc.phase === 'taking' && isBcTakingParticipant && !canBcPileOnMatch) {
       return {
         key: `solo-take:${roundKey}:${bc.bouts.length}:${bc.defenderSeatIndex}`,
         action: 'done-pile' as const,
+        kind: 'done' as const,
       };
     }
     return null;
@@ -459,6 +529,10 @@ export function SoloDemoTable({
     bcState?.winner,
     mode,
     bc,
+    isBcDefender,
+    undefendedBouts,
+    defensePairs.length,
+    bcCanDefendAll,
     undefendedCount,
     isBcMyActiveAttack,
     roundKey,
@@ -475,12 +549,11 @@ export function SoloDemoTable({
     phaseKey: autoFinishSpec?.key ?? null,
     onTrigger: () => {
       if (!autoFinishSpec) return;
-      if (autoFinishSpec.action === 'done-pile') soloBaiChu.donePile(0);
+      if (autoFinishSpec.action === 'take') soloBaiChu.takeCards();
+      else if (autoFinishSpec.action === 'done-pile') soloBaiChu.donePile(0);
       else soloBaiChu.doneAttack(0);
     },
   });
-
-  const undefendedBouts = useMemo(() => (bc ? bc.bouts.filter((b) => !b.defense) : []), [bc]);
 
   useEffect(() => {
     if (mode !== 'baichu' || !isBcDefender || undefendedBouts.length === 0) {
@@ -1030,19 +1103,45 @@ export function SoloDemoTable({
   const handleSortHand = () => {
     cardSfx.unlock();
     cardSfx.playCardTap(true);
-    if (mode === 'baichu') return;
+    if (mode === 'baichu') {
+      const sorted = sortBaiChu(activeBottomCards, bc?.trumpSuit ?? null);
+      setCustomOrderIds(sorted.map((c) => c.id));
+      return;
+    }
     const nextGroup = !groupSort;
     setGroupSort(nextGroup);
+    setCustomOrderIds(null);
     setSeats((prev) => ({
       ...prev,
       bottom: { ...prev.bottom, cards: sortHandForMode(prev.bottom.cards, mode, nextGroup) },
     }));
   };
 
+  const toggleSuggestedCards = (cardIdsToSuggest: string[]): boolean => {
+    if (cardIdsToSuggest.length === 0) return false;
+    const isSameSelection =
+      selectedIds.size === cardIdsToSuggest.length &&
+      cardIdsToSuggest.every((id) => selectedIds.has(id));
+    if (isSameSelection) {
+      setSelectedIds(new Set());
+      cardSfx.playCardTap(false);
+      return true;
+    }
+    setSelectedIds(new Set(cardIdsToSuggest));
+    cardSfx.playCardTap(true);
+    return true;
+  };
+
   const handleHint = () => {
     cardSfx.unlock();
     if (mode === 'baichu' && bc && bc.trumpSuit) {
       if (isBcDefender && undefendedBouts.length > 0) {
+        if (defensePairs.length > 0) {
+          setDefensePairs([]);
+          setSelectedBoutId(null);
+          cardSfx.playCardTap(false);
+          return;
+        }
         const res = findOptimalBaiChuDefensePairs(
           activeBottomCards,
           undefendedBouts,
@@ -1077,16 +1176,14 @@ export function SoloDemoTable({
         );
       }
       if (suggested.length > 0) {
-        setSelectedIds(new Set(suggested.map((c) => c.id)));
-        cardSfx.playCardTap(true);
+        toggleSuggestedCards(suggested.map((c) => c.id));
       }
       return;
     }
     if (mode === 'phom') {
       const discard = pickBotPhomDiscard(bottomSeat.cards, bottomSeat.eatenIds);
       if (discard) {
-        setSelectedIds(new Set([discard.id]));
-        cardSfx.playCardTap(true);
+        toggleSuggestedCards([discard.id]);
       }
       return;
     }
@@ -1094,8 +1191,7 @@ export function SoloDemoTable({
     const prev = currentTrick.length > 0 && lastPlaySeat !== 'bottom' ? currentTrick : null;
     const suggestion = pickBotMove(bottomSeat.cards, prev, mode);
     if (suggestion) {
-      setSelectedIds(new Set(suggestion.map((c) => c.id)));
-      cardSfx.playCardTap(true);
+      toggleSuggestedCards(suggestion.map((c) => c.id));
     } else if (prev) {
       handlePassTurn('bottom');
     }
@@ -1152,6 +1248,108 @@ export function SoloDemoTable({
       setEndedModalDismissed(false);
     }
   }, [soloWinner, roundKey]);
+
+  // Desktop keyboard shortcuts (S, G/H, Space/Enter, X/Q, F, B, Esc)
+  const soloShortcutRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+  soloShortcutRef.current = (e: KeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (soloWinner && !endedModalDismissed) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setEndedModalDismissed(true);
+      }
+      return;
+    }
+    if (soloWinner) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    const key = e.key.toLowerCase();
+    if (key === 'escape') {
+      if (selectedIds.size > 0 || defensePairs.length > 0) {
+        e.preventDefault();
+        setSelectedIds(new Set());
+        setDefensePairs([]);
+        setSelectedBoutId(null);
+      }
+      return;
+    }
+    if (key === 's') {
+      e.preventDefault();
+      handleSortHand();
+      return;
+    }
+    if (key === 'g' || key === 'h') {
+      const hintEnabled =
+        mode === 'baichu'
+          ? isBcMyActiveAttack || isBcMyAllyApproved || isBcDefender || isBcTakingParticipant
+          : isPlayerTurn;
+      if (hintEnabled) {
+        e.preventDefault();
+        handleHint();
+      }
+      return;
+    }
+    if (key === 'b' && autoFinish.active) {
+      e.preventDefault();
+      autoFinish.holdBluff();
+      return;
+    }
+    if (key === 'f' && mode === 'baichu' && isBcMyAllyCanAsk && canBcAllyFeedMatch) {
+      e.preventDefault();
+      soloBaiChu.askAllyFeed(0);
+      return;
+    }
+    if (key === ' ' || key === 'enter') {
+      if (target && target.tagName === 'BUTTON' && key === 'enter') return;
+      if (canPlaySelected) {
+        e.preventDefault();
+        handleBottomPlay();
+      } else if (mode === 'phom' && phomPhase === 'draw' && nocDeck.length > 0) {
+        e.preventDefault();
+        handleDrawNoc();
+      }
+      return;
+    }
+    if (key === 'x' || key === 'q') {
+      if (mode === 'baichu' && bc) {
+        if (isBcDefender && bc.bouts.some((b) => !b.defense)) {
+          e.preventDefault();
+          soloBaiChu.takeCards();
+        } else if (
+          isBcMyActiveAttack &&
+          !isBcMyCoAttackDone &&
+          bc.bouts.length > 0 &&
+          undefendedCount === 0
+        ) {
+          e.preventDefault();
+          soloBaiChu.doneAttack(0);
+        } else if (isBcMyAllyCanAsk || isBcMyAllyApproved) {
+          e.preventDefault();
+          soloBaiChu.doneAttack(0);
+        } else if (isBcTakingParticipant && !bc.pileOnDone.includes(0)) {
+          e.preventDefault();
+          soloBaiChu.donePile(0);
+        }
+      } else if (canPass) {
+        e.preventDefault();
+        handlePassTurn('bottom');
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => soloShortcutRef.current?.(e);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!soloWinner || endedModalDismissed) return;
@@ -1256,46 +1454,80 @@ export function SoloDemoTable({
                 seatNames={bcState?.seats.map((s) => s.name)}
               />
               {(bc.phase === 'playing' || bc.phase === 'taking') && (
-                <BaiChuTacticalDock
-                  showCoAttack={isBcTeamPhase}
-                  coAttackEnabled={bc.myCoAttackEnabled ?? true}
-                  onToggleCoAttack={() =>
-                    soloBaiChu.setCoAttackEnabled(!(bc.myCoAttackEnabled ?? true))
-                  }
-                  autoFinishEnabled={autoFinishEmpty}
-                  onToggleAutoFinish={() => {
-                    const next = !autoFinishEmpty;
-                    setAutoFinishEmpty(next);
-                    writeBaiChuAutoFinishPref(next);
-                  }}
-                />
-              )}
-              <div className="absolute right-3 top-2.5 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md mland:right-2.5 mland:top-10 mland:text-[9px]">
-                {(['2v2', '1v1'] as const).map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => {
-                      setSoloBaiChuVariant(v);
-                      setSelectedIds(new Set());
-                      setSelectedBoutId(null);
-                      setRoundKey((k) => k + 1);
-                      setDealing(true);
-                      for (let i = 0; i < 8; i++) {
-                        const dt = window.setTimeout(() => cardSfx.playDealTick(i), i * 215);
-                        timersRef.current.push(dt);
-                      }
-                      timersRef.current.push(window.setTimeout(() => setDealing(false), 2450));
+                <>
+                  <BaiChuTacticalDock
+                    showCoAttack={isBcTeamPhase}
+                    coAttackEnabled={bc.myCoAttackEnabled ?? true}
+                    onToggleCoAttack={() =>
+                      soloBaiChu.setCoAttackEnabled(!(bc.myCoAttackEnabled ?? true))
+                    }
+                    autoFinishEnabled={autoFinishEmpty}
+                    onToggleAutoFinish={() => {
+                      const next = !autoFinishEmpty;
+                      setAutoFinishEmpty(next);
+                      writeBaiChuAutoFinishPref(next);
                     }}
-                    className={`rounded-full px-2 py-0.5 font-extrabold transition ${
-                      soloBaiChuVariant === v
-                        ? 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
-                        : 'text-stone-300 hover:text-white'
-                    }`}
-                  >
-                    {v === '2v2' ? '2 vs 2' : '1 vs 1'}
-                  </button>
-                ))}
+                    showHints={showCardHints}
+                    onToggleShowHints={() => {
+                      const next = !showCardHints;
+                      setShowCardHints(next);
+                      writeBaiChuShowHintsPref(next);
+                    }}
+                    minimalHud={minimalHud}
+                    onToggleMinimalHud={() => {
+                      const next = !minimalHud;
+                      setMinimalHud(next);
+                      writeBaiChuMinimalHudPref(next);
+                    }}
+                  />
+                  <div className="pointer-events-none absolute left-2.5 top-11 z-20 sm:left-3 sm:top-11 mland:left-2.5 mland:top-[70px]">
+                    <BaiChuCornerStatus
+                      baiChu={bc}
+                      mySeatIndex={0}
+                      seatNames={bcState?.seats.map((s) => s.name) ?? []}
+                      seatCardCounts={seatCardCounts}
+                      minimalHud={minimalHud}
+                    />
+                  </div>
+                </>
+              )}
+              <div className="absolute right-2.5 top-2.5 z-20 flex flex-col items-end gap-1.5 sm:right-3.5 sm:top-3 mland:right-2.5 mland:top-10">
+                <div className="flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md mland:text-[9px]">
+                  {(['2v2', '1v1'] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => {
+                        setSoloBaiChuVariant(v);
+                        setSelectedIds(new Set());
+                        setSelectedBoutId(null);
+                        setCustomOrderIds(null);
+                        setRoundKey((k) => k + 1);
+                        setDealing(true);
+                        for (let i = 0; i < 8; i++) {
+                          const dt = window.setTimeout(() => cardSfx.playDealTick(i), i * 215);
+                          timersRef.current.push(dt);
+                        }
+                        timersRef.current.push(window.setTimeout(() => setDealing(false), 2450));
+                      }}
+                      className={`rounded-full px-2 py-0.5 font-extrabold transition ${
+                        soloBaiChuVariant === v
+                          ? 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
+                          : 'text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      {v === '2v2' ? '2 vs 2' : '1 vs 1'}
+                    </button>
+                  ))}
+                </div>
+                <div className="pointer-events-none">
+                  <BaiChuNocCorner
+                    baiChu={bc}
+                    nocCount={bcState?.nocDeck.length ?? 0}
+                    fourColor={fourColor}
+                    minimalHud={minimalHud}
+                  />
+                </div>
               </div>
             </>
           )}
@@ -1353,6 +1585,7 @@ export function SoloDemoTable({
                   selectedBoutId={activeTargetBout?.id ?? null}
                   boutPairMap={isBcDefender ? boutPairMap : undefined}
                   fxEvent={fxEvent}
+                  minimalHud={minimalHud}
                   onSelectBout={handleSelectBout}
                   onReadyDraw={() => soloBaiChu.readyDraw()}
                   onPickDraw={(num) => soloBaiChu.pickDraw(0, num)}
@@ -1443,7 +1676,11 @@ export function SoloDemoTable({
           <div className="relative z-20 flex shrink-0 flex-col items-center pb-1.5 sm:pb-3 short:pb-1 mland:pb-0.5">
             {activeBottomCards.length > 0 && (
               <>
-                <BaiChuAutoFinishBanner autoFinish={autoFinish} />
+                <BaiChuAutoFinishBanner
+                  autoFinish={autoFinish}
+                  kind={autoFinishSpec?.kind ?? 'done'}
+                  minimalHud={minimalHud}
+                />
                 <PlayerHand
                   cards={visibleBottomCards}
                   selectedIds={selectedIds}
@@ -1458,11 +1695,20 @@ export function SoloDemoTable({
                   freshCardIds={freshGlowIds}
                   lastActionType={bc?.lastActionType ?? null}
                   canFlickPlay={canPlaySelected}
-                  comboHint={autoFinish.active || autoFinish.held ? null : comboHint}
-                  playableCardIds={baiChuPlayableIds}
+                  comboHint={
+                    autoFinish.active || autoFinish.held
+                      ? null
+                      : minimalHud
+                        ? comboHint?.valid === false
+                          ? comboHint
+                          : null
+                        : comboHint
+                  }
+                  playableCardIds={showCardHints ? baiChuPlayableIds : null}
                   onQuickPlayCard={handleQuickPlayCard}
                   onToggleCard={handleToggleCard}
                   onSetSelection={setSelectedIds}
+                  onReorderCards={(ids) => setCustomOrderIds(ids)}
                   onFlickPlay={handleBottomPlay}
                 />
               </>
@@ -1528,10 +1774,14 @@ export function SoloDemoTable({
               type="button"
               onClick={handleSortHand}
               aria-label="Xếp bài"
+              title="Xếp bài tự động (Phím S) · Nhấn giữ & kéo lá bài để tự sắp xếp"
               className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-stone-100 backdrop-blur-md mland:min-h-[34px] mland:px-2 mland:py-1 mland:text-[11px]"
             >
               <ArrowUpDown className="h-3.5 w-3.5 text-amber-300" />
               <span className="hidden sm:inline mland:hidden">Xếp bài</span>
+              <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                S
+              </kbd>
             </button>
 
             {(selectedIds.size > 0 || defensePairs.length > 0) && (
@@ -1540,11 +1790,16 @@ export function SoloDemoTable({
                 onClick={() => {
                   setSelectedIds(new Set());
                   setDefensePairs([]);
+                  setSelectedBoutId(null);
                 }}
                 aria-label="Bỏ chọn"
+                title="Bỏ chọn (Phím Esc)"
                 className="interactive-btn flex min-h-[42px] items-center gap-1 rounded-full border border-white/15 bg-black/45 px-3 py-2 text-xs font-semibold text-stone-300 mland:min-h-[34px] mland:py-1"
               >
                 <X className="h-3.5 w-3.5" />
+                <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                  Esc
+                </kbd>
               </button>
             )}
 
@@ -1557,10 +1812,14 @@ export function SoloDemoTable({
                   : !isPlayerTurn
               }
               aria-label="Gợi ý"
+              title="Bật/tắt gợi ý chọn bài (Phím G)"
               className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 disabled:opacity-40 mland:min-h-[34px] mland:px-2 mland:py-1 mland:text-[11px]"
             >
               <Lightbulb className="h-3.5 w-3.5" />
               <span className="hidden sm:inline mland:hidden">Gợi ý</span>
+              <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                G
+              </kbd>
             </button>
 
             {mode === 'baichu' && bc ? (
@@ -1570,21 +1829,29 @@ export function SoloDemoTable({
                     <button
                       type="button"
                       onClick={() => soloBaiChu.takeCards()}
+                      title="Ôm bài (Phím X)"
                       className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-400/45 bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                     >
                       <Hand className="h-3.5 w-3.5" />
                       <span>Ôm bài</span>
+                      <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                        X
+                      </kbd>
                     </button>
                     <button
                       type="button"
                       onClick={handleBottomPlay}
                       disabled={!canPlaySelected}
+                      title="Đỡ bài (Phím Space)"
                       className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                     >
                       <Shield className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                       <span>
                         {defensePairs.length > 1 ? `Đỡ bài (${defensePairs.length})` : 'Đỡ bài'}
                       </span>
+                      <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                        Space
+                      </kbd>
                     </button>
                   </>
                 )}
@@ -1602,6 +1869,7 @@ export function SoloDemoTable({
                         <button
                           type="button"
                           onClick={() => soloBaiChu.doneAttack(0)}
+                          title="Xong lượt (Phím X)"
                           className={`interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-2 text-xs font-bold mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px] ${
                             !canBcAttackerAddMore
                               ? 'animate-pulse border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 text-stone-950 shadow-[0_0_18px_rgba(16,185,129,0.45)]'
@@ -1610,6 +1878,9 @@ export function SoloDemoTable({
                         >
                           <Check className="h-3.5 w-3.5" />
                           <span>Xong lượt</span>
+                          <kbd className="hidden rounded border border-current/25 bg-black/20 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                            X
+                          </kbd>
                         </button>
                       )
                     )}
@@ -1618,12 +1889,16 @@ export function SoloDemoTable({
                         type="button"
                         onClick={handleBottomPlay}
                         disabled={!canPlaySelected}
+                        title="Tấn công (Phím Space)"
                         className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                       >
                         <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                         <span>
                           {selectedCards.length > 1 ? `Tấn công (${selectedCards.length})` : 'Tấn công'}
                         </span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          Space
+                        </kbd>
                       </button>
                     )}
                   </>
@@ -1634,6 +1909,7 @@ export function SoloDemoTable({
                     <button
                       type="button"
                       onClick={() => soloBaiChu.doneAttack(0)}
+                      title="Kết thúc đợt (Phím X)"
                       className={`interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px] ${
                         !canBcAllyFeedMatch ? 'animate-pulse' : ''
                       }`}
@@ -1641,16 +1917,23 @@ export function SoloDemoTable({
                       <Check className="h-3.5 w-3.5" />
                       <span className="mland:hidden">Kết thúc đợt</span>
                       <span className="hidden mland:inline">Xong đợt</span>
+                      <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                        X
+                      </kbd>
                     </button>
                     <button
                       type="button"
                       disabled={!canBcAllyFeedMatch}
                       onClick={() => soloBaiChu.askAllyFeed(0)}
+                      title="Hỏi tấn đồng đội (Phím F)"
                       className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                     >
                       <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                       <span className="mland:hidden">Hỏi tấn đồng đội</span>
                       <span className="hidden mland:inline">Hỏi xả bài</span>
+                      <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                        F
+                      </kbd>
                     </button>
                   </>
                 )}
@@ -1660,22 +1943,30 @@ export function SoloDemoTable({
                     <button
                       type="button"
                       onClick={() => soloBaiChu.doneAttack(0)}
+                      title="Kết thúc đợt (Phím X)"
                       className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-stone-400/45 bg-stone-800/90 px-3 py-2 text-xs font-bold text-stone-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                     >
                       <Check className="h-3.5 w-3.5" />
                       <span className="mland:hidden">Thôi · Kết thúc đợt</span>
                       <span className="hidden mland:inline">Thôi · Xong</span>
+                      <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                        X
+                      </kbd>
                     </button>
                     <button
                       type="button"
                       onClick={handleBottomPlay}
                       disabled={!canPlaySelected}
+                      title="Tấn đồng đội (Phím Space)"
                       className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                     >
                       <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                       <span>
                         {selectedCards.length > 1 ? `Tấn đồng đội (${selectedCards.length})` : 'Tấn đồng đội'}
                       </span>
+                      <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                        Space
+                      </kbd>
                     </button>
                   </>
                 )}
@@ -1686,21 +1977,29 @@ export function SoloDemoTable({
                       type="button"
                       onClick={handleBottomPlay}
                       disabled={!canPlaySelected}
+                      title="Gửi ôm (Phím Space)"
                       className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3.5 mland:py-1 mland:text-[11px]"
                     >
                       <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
                       <span>
                         {selectedCards.length > 1 ? `Gửi ôm (${selectedCards.length})` : 'Gửi ôm'}
                       </span>
+                      <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                        Space
+                      </kbd>
                     </button>
                     {!bc.pileOnDone.includes(0) && (
                       <button
                         type="button"
                         onClick={() => soloBaiChu.donePile(0)}
+                        title="Xong gửi ôm (Phím X)"
                         className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                       >
                         <Check className="h-3.5 w-3.5" />
                         <span>Xong</span>
+                        <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                          X
+                        </kbd>
                       </button>
                     )}
                   </>
@@ -1712,22 +2011,30 @@ export function SoloDemoTable({
                   type="button"
                   onClick={() => handlePassTurn('bottom')}
                   disabled={!canPass}
+                  title="Bỏ lượt (Phím X)"
                   className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-stone-400/30 bg-stone-800/80 px-3 py-2 text-xs font-bold text-stone-200 disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                 >
                   <SkipForward className="h-3.5 w-3.5" />
                   <span>Bỏ lượt</span>
+                  <kbd className="hidden rounded border border-current/25 bg-black/25 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                    X
+                  </kbd>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleBottomPlay}
                   disabled={!canPlaySelected}
+                  title="Đánh bài (Phím Space)"
                   className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] via-[#e5be67] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase tracking-wide text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
                 >
                   <Play className="h-4 w-4 fill-current mland:h-3.5 mland:w-3.5" />
                   <span>
                     {bottomEvaluation && canPlaySelected ? `Đánh ${bottomEvaluation.label}` : 'Đánh bài'}
                   </span>
+                  <kbd className="hidden rounded border border-current/25 bg-black/15 px-1 py-0 text-[9px] font-bold uppercase opacity-75 md:inline-block mland:hidden">
+                    Space
+                  </kbd>
                 </button>
               </>
             ) : (

@@ -36,6 +36,7 @@ interface BaiChuCenterProps {
   selectedBoutId: string | null;
   boutPairMap?: Map<string, DefensePairVisual>;
   fxEvent: FxBurst | null;
+  minimalHud?: boolean;
   onSelectBout: (boutId: string) => void;
   onReadyDraw: () => void;
   onPickDraw: (num: number) => void;
@@ -43,6 +44,344 @@ interface BaiChuCenterProps {
   onCedeToTeammate: () => void;
   onTeammateChoice: (choice: 'continue' | 'surrender') => void;
   onAllyRespond?: (accept: boolean) => void;
+}
+
+interface BaiChuNocCornerProps {
+  baiChu: BaiChuClientState;
+  nocCount: number;
+  fourColor: boolean;
+  minimalHud?: boolean;
+}
+
+export function BaiChuNocCorner({
+  baiChu,
+  nocCount,
+  fourColor,
+  minimalHud = false,
+}: BaiChuNocCornerProps) {
+  if (baiChu.phase === 'draw-order' || baiChu.phase === 'inspect-hand' || !baiChu.trumpSuit) {
+    return null;
+  }
+
+  return (
+    <div
+      data-testid="baichu-noc-corner"
+      className="flex flex-col items-end"
+      title={`Chất Chủ: ${getSuitLabelVi(baiChu.trumpSuit)} · Còn ${nocCount} lá Nọc`}
+    >
+      <div className="relative flex items-center pl-3 sm:pl-4 mland:pl-2.5">
+        {baiChu.trumpCard && (
+          <motion.div
+            key={`trump-${baiChu.trumpCard.id}`}
+            initial={{ rotateY: 180, scale: 0.72, opacity: 0, rotate: -90 }}
+            animate={{ rotateY: 0, scale: 1, opacity: 1, rotate: -90 }}
+            transition={{ duration: 0.65, ease: 'easeOut' }}
+            className="z-0 -mr-3.5 origin-center sm:-mr-5 md:-mr-5 short:-mr-4 mland:-mr-3"
+          >
+            <PlayingCard
+              card={baiChu.trumpCard}
+              fourColor={fourColor}
+              isPower
+              showHeoLabel={false}
+              size="xs"
+              elevation="table"
+            />
+          </motion.div>
+        )}
+        {nocCount > 0 ? (
+          <div className="relative z-10">
+            {nocCount > 6 && (
+              <div className="pointer-events-none absolute -left-1 -top-1 h-full w-full overflow-hidden rounded-[6px] border border-amber-300/35 opacity-60 sm:rounded-[7px] mland:rounded-[4px]">
+                <CardBackPattern />
+              </div>
+            )}
+            {nocCount > 2 && (
+              <div className="pointer-events-none absolute -left-0.5 -top-0.5 h-full w-full overflow-hidden rounded-[6px] border border-amber-300/45 opacity-80 sm:rounded-[7px] mland:rounded-[4px]">
+                <CardBackPattern />
+              </div>
+            )}
+            <motion.div
+              key={`noc-stack-${baiChu.lastDrawSeq}`}
+              initial={{ scale: 1.09, y: -4 }}
+              animate={{ scale: 1, y: 0 }}
+              transition={{ duration: 0.45, ease: 'easeOut' }}
+              className="relative h-[46px] w-[32px] overflow-hidden rounded-[6px] border border-amber-300/60 shadow-2xl sm:h-[64px] sm:w-[46px] sm:rounded-[7px] md:h-[74px] md:w-[52px] short:h-[56px] short:w-[40px] mland:h-[36px] mland:w-[26px] mland:rounded-[4px]"
+            >
+              <CardBackPattern />
+            </motion.div>
+          </div>
+        ) : (
+          <div className="relative z-10 flex h-[46px] w-[32px] items-center justify-center rounded-[6px] border border-dashed border-white/25 bg-black/25 text-[9px] text-white/50 sm:h-[64px] sm:w-[46px] sm:rounded-[7px] md:h-[74px] md:w-[52px] short:h-[56px] short:w-[40px] mland:h-[36px] mland:w-[26px]">
+            {minimalHud ? '0' : 'Hết'}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-1 flex items-center gap-1 rounded-full border border-amber-400/50 bg-black/65 px-2 py-0.5 text-[10px] font-extrabold text-amber-200 shadow-lg backdrop-blur-md sm:text-[11px] mland:mt-0.5 mland:px-1.5 mland:py-0 mland:text-[9px]">
+        <Crown className="h-2.5 w-2.5 shrink-0 text-amber-300 sm:h-3 sm:w-3" />
+        <TrumpSuitIcon suit={baiChu.trumpSuit} className="text-sm leading-none sm:text-base mland:text-[11px]" />
+        <span className="text-stone-500">·</span>
+        <Layers className="h-2.5 w-2.5 shrink-0 text-amber-300 sm:h-3 sm:w-3" />
+        <span>{nocCount}</span>
+      </div>
+    </div>
+  );
+}
+
+interface BaiChuCornerStatusProps {
+  baiChu: BaiChuClientState;
+  mySeatIndex: number;
+  seatNames: (string | null)[];
+  seatCardCounts?: number[];
+  minimalHud?: boolean;
+}
+
+export function BaiChuCornerStatus({
+  baiChu,
+  mySeatIndex,
+  seatNames,
+  seatCardCounts,
+  minimalHud = false,
+}: BaiChuCornerStatusProps) {
+  const [takingSecondsLeft, setTakingSecondsLeft] = useState(8);
+  const [finishRevealSecondsLeft, setFinishRevealSecondsLeft] = useState(5);
+
+  useEffect(() => {
+    if (baiChu.phase !== 'taking' || !baiChu.takingEndsAt) return;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((baiChu.takingEndsAt! - Date.now()) / 1000));
+      setTakingSecondsLeft(left);
+    };
+    tick();
+    const iv = window.setInterval(tick, 250);
+    return () => window.clearInterval(iv);
+  }, [baiChu.phase, baiChu.takingEndsAt]);
+
+  useEffect(() => {
+    const endsAt = baiChu.finishReveal?.endsAt;
+    if (!endsAt) {
+      setFinishRevealSecondsLeft(5);
+      return;
+    }
+    const tick = () => {
+      setFinishRevealSecondsLeft(Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)));
+    };
+    tick();
+    const iv = window.setInterval(tick, 250);
+    return () => window.clearInterval(iv);
+  }, [baiChu.finishReveal]);
+
+  if (baiChu.phase !== 'playing' && baiChu.phase !== 'taking') {
+    return null;
+  }
+
+  const combatSnap = computeBaiChuCombatSnapshot(baiChu, seatCardCounts);
+  const spotlightSeat =
+    combatSnap?.actingSeats[0] ??
+    baiChu.activeAttackerSeatIndex ??
+    baiChu.attackerSeatIndex;
+  const isFourPlayerTeam = !baiChu.isOneVsOne && baiChu.finishOrder.length === 0;
+  const shortLabel = (idx: number | null | undefined) => {
+    if (idx === null || idx === undefined) return '—';
+    if (idx === mySeatIndex) return 'Bạn';
+    const raw = seatNames[idx] ?? `Ghế ${idx + 1}`;
+    return raw.replace(/^Đồng đội\s+/i, '').replace(/^Bot\s+/i, '');
+  };
+
+  const finishReveal = baiChu.finishReveal ?? null;
+  const finishRevealRankLabel =
+    finishReveal?.rank === 1
+      ? 'VỀ NHẤT!'
+      : finishReveal?.rank === 2
+        ? 'VỀ NHÌ!'
+        : finishReveal?.rank === 3
+          ? 'VỀ BA!'
+          : `HẠNG #${finishReveal?.rank ?? 1}`;
+
+  if (finishReveal) {
+    return (
+      <div
+        data-testid="baichu-corner-status"
+        className="flex max-w-[235px] flex-wrap items-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-500/35 via-amber-400/25 to-amber-500/35 px-2.5 py-1 text-[10px] font-bold text-amber-100 shadow-[0_0_20px_rgba(251,191,36,0.45)] backdrop-blur-md sm:max-w-[320px] sm:text-[11px] mland:py-0.5 mland:text-[9px]"
+      >
+        <Crown className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+        <span className="truncate">
+          {minimalHud
+            ? `${shortLabel(finishReveal.seatIndex)} #${finishReveal.rank} · ${finishRevealSecondsLeft}s`
+            : `${seatNames[finishReveal.seatIndex] ?? 'Người chơi'} ${finishRevealRankLabel} (${finishRevealSecondsLeft}s)`}
+        </span>
+      </div>
+    );
+  }
+
+  if (combatSnap?.kind === 'taking') {
+    return (
+      <div
+        data-testid="baichu-corner-status"
+        className="flex max-w-[235px] flex-wrap items-center gap-1 rounded-2xl border border-rose-400/60 bg-rose-950/85 px-2 py-0.5 text-[10px] font-bold text-rose-100 shadow backdrop-blur-md sm:max-w-[320px] sm:rounded-full sm:px-2.5 sm:text-[11px] mland:py-0 mland:text-[9px]"
+      >
+        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-300/75 bg-rose-500/25 px-1.5 py-[1px] text-rose-100">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-300" />
+          <Plus className="h-3 w-3 shrink-0 text-rose-200" />
+          <span className="max-w-[115px] truncate sm:max-w-[155px]">
+            {minimalHud ? '' : 'Gửi: '}
+            {combatSnap.pendingPileSenders.length > 0
+              ? combatSnap.pendingPileSenders.map((i) => shortLabel(i)).join(' & ')
+              : minimalHud
+                ? '—'
+                : 'Chốt'}
+          </span>
+        </span>
+        <ChevronsRight className="h-3 w-3 shrink-0 text-rose-300" />
+        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-black/45 px-1.5 py-[1px] text-rose-200">
+          <Shield className="h-3 w-3 shrink-0 text-rose-300" />
+          <span>
+            {shortLabel(combatSnap.defenderSeat)}
+            {minimalHud ? '' : ' ôm'}
+            {baiChu.takingEndsAt === null ? '' : ` (${takingSecondsLeft}s)`}
+          </span>
+        </span>
+      </div>
+    );
+  }
+
+  if (
+    combatSnap &&
+    (combatSnap.kind === 'ally-can-ask' ||
+      combatSnap.kind === 'ally-asking' ||
+      combatSnap.kind === 'ally-approved')
+  ) {
+    return (
+      <div
+        data-testid="baichu-corner-status"
+        className="flex max-w-[235px] items-center gap-1 rounded-full border border-cyan-300/65 bg-cyan-950/85 px-2 py-0.5 text-[10px] font-bold text-cyan-100 shadow backdrop-blur-md sm:max-w-[320px] sm:px-2.5 sm:text-[11px] mland:py-0 mland:text-[9px]"
+      >
+        <span
+          className={`flex items-center gap-1 rounded-full px-1.5 py-[1px] ${
+            combatSnap.kind === 'ally-asking'
+              ? 'bg-cyan-500/15 text-cyan-200'
+              : 'border border-cyan-300/80 bg-cyan-500/30 text-white'
+          }`}
+        >
+          {combatSnap.kind !== 'ally-asking' && (
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-300" />
+          )}
+          <Zap className="h-3 w-3 shrink-0 text-cyan-300" />
+          <span className="max-w-[90px] truncate sm:max-w-[125px]">
+            {shortLabel(combatSnap.allySeat)}
+            {!minimalHud &&
+              (combatSnap.kind === 'ally-can-ask'
+                ? ' Xả/Xong'
+                : combatSnap.kind === 'ally-asking'
+                  ? ' hỏi xả'
+                  : ' xả bài')}
+          </span>
+        </span>
+        <ChevronsRight className="h-3 w-3 shrink-0 text-cyan-300" />
+        <span
+          className={`flex items-center gap-1 rounded-full px-1.5 py-[1px] ${
+            combatSnap.kind === 'ally-asking'
+              ? 'border border-amber-300/80 bg-amber-500/25 text-amber-100'
+              : 'bg-rose-500/15 text-rose-200'
+          }`}
+        >
+          {combatSnap.kind === 'ally-asking' ? (
+            <>
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
+              <HelpCircle className="h-3 w-3 shrink-0 text-amber-300" />
+              <span className="max-w-[85px] truncate">{shortLabel(combatSnap.defenderSeat)}</span>
+            </>
+          ) : (
+            <>
+              <Shield className="h-3 w-3 shrink-0 text-rose-300" />
+              <span className="max-w-[85px] truncate">{shortLabel(combatSnap.defenderSeat)}</span>
+            </>
+          )}
+        </span>
+      </div>
+    );
+  }
+
+  const isUndef = combatSnap?.kind === 'undefended';
+  const isAllyPend = isUndef && combatSnap.pendingBoutIsAllyFeed;
+  const attackerDisplay = isUndef
+    ? combatSnap.pendingAttackers.length > 1
+      ? combatSnap.pendingAttackers.map((i) => shortLabel(i)).join(' & ')
+      : shortLabel(combatSnap.pendingBoutAttacker)
+    : combatSnap && combatSnap.pendingAttackers.length > 0
+      ? combatSnap.pendingAttackers.map((i) => shortLabel(i)).join(' & ')
+      : shortLabel(spotlightSeat);
+  const firstAttSeat = isUndef
+    ? combatSnap?.pendingBoutAttacker ?? null
+    : combatSnap?.pendingAttackers[0] ?? spotlightSeat;
+  const attDot =
+    firstAttSeat !== null && isFourPlayerTeam && !isAllyPend
+      ? getTeamId(firstAttSeat) === 0
+        ? 'bg-amber-300'
+        : 'bg-sky-300'
+      : null;
+
+  return (
+    <div
+      data-testid="baichu-corner-status"
+      className={`flex max-w-[235px] items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold shadow backdrop-blur-md sm:max-w-[320px] sm:px-2.5 sm:text-[11px] mland:py-0 mland:text-[9px] ${
+        isAllyPend
+          ? 'border-cyan-300/60 bg-cyan-950/75 text-cyan-100'
+          : isUndef
+            ? 'border-rose-400/60 bg-black/65 text-rose-100'
+            : 'border-amber-300/45 bg-black/60 text-amber-100'
+      }`}
+    >
+      <span
+        className={`flex items-center gap-1 rounded-full px-1.5 py-[1px] ${
+          isUndef
+            ? isAllyPend
+              ? 'bg-cyan-500/15 text-cyan-200'
+              : 'bg-white/10 text-stone-200'
+            : 'border border-amber-300/75 bg-amber-400/20 text-amber-100'
+        }`}
+      >
+        {!isUndef && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />}
+        {isAllyPend ? (
+          <Zap className="h-3 w-3 shrink-0 text-cyan-300" />
+        ) : (
+          <Swords className="h-3 w-3 shrink-0 text-amber-300" />
+        )}
+        {attDot && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${attDot}`} />}
+        <span className="max-w-[95px] truncate sm:max-w-[135px]">
+          {attackerDisplay}
+          {!minimalHud && !isUndef ? ' tấn' : ''}
+        </span>
+      </span>
+
+      <motion.span
+        animate={{ x: [0, 3, 0] }}
+        transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut' }}
+        className="flex items-center"
+      >
+        <ChevronsRight
+          className={`h-3 w-3 shrink-0 ${
+            isAllyPend ? 'text-cyan-300' : isUndef ? 'text-rose-300' : 'text-amber-300'
+          }`}
+        />
+      </motion.span>
+
+      <span
+        className={`flex items-center gap-1 rounded-full px-1.5 py-[1px] ${
+          isUndef
+            ? 'border border-rose-300/85 bg-rose-500/30 text-white shadow-[0_0_12px_rgba(251,113,133,0.45)]'
+            : 'bg-rose-500/15 text-rose-200'
+        }`}
+      >
+        {isUndef && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-300" />}
+        <Shield className="h-3 w-3 shrink-0 text-rose-300" />
+        <span className="max-w-[85px] truncate sm:max-w-[115px]">
+          {shortLabel(baiChu.defenderSeatIndex)}
+          {!minimalHud && isUndef ? ' đỡ' : ''}
+        </span>
+      </span>
+    </div>
+  );
 }
 
 function TrumpSuitIcon({ suit, className = '' }: { suit: Suit; className?: string }) {
@@ -75,6 +414,7 @@ export function BaiChuCenter({
   selectedBoutId,
   boutPairMap,
   fxEvent,
+  minimalHud = false,
   onSelectBout,
   onReadyDraw,
   onPickDraw,
@@ -84,10 +424,8 @@ export function BaiChuCenter({
   onAllyRespond,
 }: BaiChuCenterProps) {
   const [drawInput, setDrawInput] = useState('1');
-  const [takingSecondsLeft, setTakingSecondsLeft] = useState(8);
   const [inspectSecondsLeft, setInspectSecondsLeft] = useState(10);
   const [drawRevealSecondsLeft, setDrawRevealSecondsLeft] = useState(5);
-  const [finishRevealSecondsLeft, setFinishRevealSecondsLeft] = useState(5);
 
   useEffect(() => {
     setDrawInput('1');
@@ -122,31 +460,6 @@ export function BaiChuCenter({
     return () => window.clearInterval(iv);
   }, [baiChu.phase, baiChu.inspectEndsAt]);
 
-  useEffect(() => {
-    if (baiChu.phase !== 'taking' || !baiChu.takingEndsAt) return;
-    const tick = () => {
-      const left = Math.max(0, Math.ceil((baiChu.takingEndsAt! - Date.now()) / 1000));
-      setTakingSecondsLeft(left);
-    };
-    tick();
-    const iv = window.setInterval(tick, 250);
-    return () => window.clearInterval(iv);
-  }, [baiChu.phase, baiChu.takingEndsAt]);
-
-  useEffect(() => {
-    const endsAt = baiChu.finishReveal?.endsAt;
-    if (!endsAt) {
-      setFinishRevealSecondsLeft(5);
-      return;
-    }
-    const tick = () => {
-      setFinishRevealSecondsLeft(Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)));
-    };
-    tick();
-    const iv = window.setInterval(tick, 250);
-    return () => window.clearInterval(iv);
-  }, [baiChu.finishReveal]);
-
   const isMyDraw = baiChu.phase === 'draw-order' && baiChu.drawTurnSeatIndex === mySeatIndex;
   const isMyDirection =
     baiChu.phase === 'choose-direction' && baiChu.leaderSeatIndex === mySeatIndex;
@@ -169,13 +482,6 @@ export function BaiChuCenter({
   const attSeatName = spotlightSeat !== null ? seatNames[spotlightSeat] : null;
   const defSeatName =
     baiChu.defenderSeatIndex !== null ? seatNames[baiChu.defenderSeatIndex] : null;
-  const isFourPlayerTeam = !baiChu.isOneVsOne && baiChu.finishOrder.length === 0;
-  const shortLabel = (idx: number | null | undefined) => {
-    if (idx === null || idx === undefined) return '—';
-    if (idx === mySeatIndex) return 'Bạn';
-    const raw = seatNames[idx] ?? `Ghế ${idx + 1}`;
-    return raw.replace(/^Đồng đội\s+/i, '').replace(/^Bot\s+/i, '');
-  };
   const leftTargetSeat = ((baiChu.leaderSeatIndex ?? 0) + 3) % 4;
   const rightTargetSeat = ((baiChu.leaderSeatIndex ?? 0) + 1) % 4;
   const allyFeedName =
@@ -187,80 +493,9 @@ export function BaiChuCenter({
   const isReadyInspect = baiChu.inspectReadySeats.includes(mySeatIndex);
   const finishReveal = baiChu.finishReveal ?? null;
   const finishRevealCardIds = new Set(finishReveal?.cards.map((c) => c.id) ?? []);
-  const finishRevealRankLabel =
-    finishReveal?.rank === 1
-      ? 'VỀ NHẤT!'
-      : finishReveal?.rank === 2
-        ? 'VỀ NHÌ!'
-        : finishReveal?.rank === 3
-          ? 'VỀ BA!'
-          : `HẠNG #${finishReveal?.rank ?? 1}`;
 
   return (
     <div className="relative flex h-full min-h-0 w-full items-center justify-center">
-      {/* LEFT SIDE: LARGER NOC STACK + SIDEWAYS TRUMP CARD */}
-      {baiChu.phase !== 'draw-order' && baiChu.phase !== 'inspect-hand' && baiChu.trumpSuit && (
-        <div
-          className="absolute left-1 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center sm:left-2.5"
-          title={`Chất Chủ: ${getSuitLabelVi(baiChu.trumpSuit)} · Còn ${nocCount} lá Nọc`}
-        >
-          <div className="relative flex items-center pl-2 sm:pl-3 mland:pl-1.5">
-            {baiChu.trumpCard && (
-              <motion.div
-                key={`trump-${baiChu.trumpCard.id}`}
-                initial={{ rotateY: 180, scale: 0.72, opacity: 0, rotate: -90 }}
-                animate={{ rotateY: 0, scale: 1, opacity: 1, rotate: -90 }}
-                transition={{ duration: 0.65, ease: 'easeOut' }}
-                className="z-0 -mr-3.5 origin-center sm:-mr-5 md:-mr-6 short:-mr-4 mland:-mr-3.5"
-              >
-                <PlayingCard
-                  card={baiChu.trumpCard}
-                  fourColor={fourColor}
-                  isPower
-                  showHeoLabel={false}
-                  size="sm"
-                  elevation="table"
-                />
-              </motion.div>
-            )}
-            {nocCount > 0 ? (
-              <div className="relative z-10">
-                {nocCount > 6 && (
-                  <div className="pointer-events-none absolute -left-1 -top-1 h-full w-full overflow-hidden rounded-[6px] border border-amber-300/35 opacity-60 sm:rounded-[8px] mland:rounded-[5px]">
-                    <CardBackPattern />
-                  </div>
-                )}
-                {nocCount > 2 && (
-                  <div className="pointer-events-none absolute -left-0.5 -top-0.5 h-full w-full overflow-hidden rounded-[6px] border border-amber-300/45 opacity-80 sm:rounded-[8px] mland:rounded-[5px]">
-                    <CardBackPattern />
-                  </div>
-                )}
-                <motion.div
-                  key={`noc-stack-${baiChu.lastDrawSeq}`}
-                  initial={{ scale: 1.09, y: -4 }}
-                  animate={{ scale: 1, y: 0 }}
-                  transition={{ duration: 0.45, ease: 'easeOut' }}
-                  className="relative h-[54px] w-[38px] overflow-hidden rounded-[6px] border border-amber-300/60 shadow-2xl sm:h-[76px] sm:w-[54px] sm:rounded-[8px] md:h-[92px] md:w-[66px] short:h-[70px] short:w-[50px] mland:h-[44px] mland:w-[32px] mland:rounded-[5px]"
-                >
-                  <CardBackPattern />
-                </motion.div>
-              </div>
-            ) : (
-              <div className="relative z-10 flex h-[54px] w-[38px] items-center justify-center rounded-[6px] border border-dashed border-white/25 bg-black/25 text-[9px] text-white/50 sm:h-[76px] sm:w-[54px] sm:rounded-[8px] md:h-[92px] md:w-[66px] short:h-[70px] short:w-[50px] mland:h-[44px] mland:w-[32px]">
-                Hết
-              </div>
-            )}
-          </div>
-
-          <div className="mt-1.5 flex items-center gap-1 rounded-full border border-amber-400/50 bg-black/65 px-2 py-0.5 text-[10px] font-extrabold text-amber-200 shadow-lg backdrop-blur-md sm:px-2.5 sm:text-[11px] short:mt-1 mland:mt-1 mland:px-1.5 mland:py-0 mland:text-[9px]">
-            <Crown className="h-2.5 w-2.5 shrink-0 text-amber-300 sm:h-3 sm:w-3" />
-            <TrumpSuitIcon suit={baiChu.trumpSuit} className="text-sm leading-none sm:text-base mland:text-[11px]" />
-            <span className="text-stone-500">·</span>
-            <Layers className="h-2.5 w-2.5 shrink-0 text-amber-300 sm:h-3 sm:w-3" />
-            <span>{nocCount}</span>
-          </div>
-        </div>
-      )}
 
       {/* PHASE 0 (GAME 1): INSPECT 8 CARDS BEFORE DRAWING FROM NOC */}
       {baiChu.phase === 'inspect-hand' && (
@@ -472,167 +707,7 @@ export function BaiChuCenter({
 
       {/* PHASE 3 & 4: PLAYING & TAKING ARENA */}
       {(baiChu.phase === 'playing' || baiChu.phase === 'taking') && (
-        <div className="flex h-full min-h-0 w-full flex-col items-center justify-center pl-[74px] pr-1.5 sm:pl-24 sm:pr-4 md:pl-28 short:pl-24 mland:pl-16 mland:pr-2">
-          {/* Status / Truthful Turn & Visual Combat Pill */}
-          {finishReveal ? (
-            <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-500/35 via-amber-400/25 to-amber-500/35 px-3.5 py-1 text-[10px] font-bold tracking-normal text-amber-100 shadow-[0_0_20px_rgba(251,191,36,0.45)] backdrop-blur-md sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
-              <Crown className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-              <span className="whitespace-nowrap">
-                {seatNames[finishReveal.seatIndex] ?? 'Người chơi'} {finishRevealRankLabel} · Xem lá bài cuối ({finishRevealSecondsLeft}s)
-              </span>
-            </div>
-          ) : combatSnap?.kind === 'taking' ? (
-            <div className="mb-1.5 flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-rose-400/60 bg-rose-950/80 px-2.5 py-1 text-[10px] font-bold text-rose-100 shadow backdrop-blur-md sm:gap-1.5 sm:rounded-full sm:px-3 sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
-              <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-300/75 bg-rose-500/25 px-2 py-[1px] text-rose-100">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-300" />
-                <Plus className="h-3 w-3 shrink-0 text-rose-200" />
-                <span className="max-w-[130px] truncate sm:max-w-[200px]">
-                  Đợi gửi:{' '}
-                  {combatSnap.pendingPileSenders.length > 0
-                    ? combatSnap.pendingPileSenders.map((i) => shortLabel(i)).join(' & ')
-                    : 'Đang chốt'}
-                </span>
-              </span>
-              <ChevronsRight className="h-3.5 w-3.5 shrink-0 text-rose-300" />
-              <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-black/45 px-2 py-[1px] text-rose-200">
-                <Shield className="h-3 w-3 shrink-0 text-rose-300" />
-                <span>
-                  {shortLabel(combatSnap.defenderSeat)} ôm{' '}
-                  {baiChu.takingEndsAt === null ? '' : `(${takingSecondsLeft}s)`}
-                </span>
-              </span>
-            </div>
-          ) : combatSnap && (combatSnap.kind === 'ally-can-ask' || combatSnap.kind === 'ally-asking' || combatSnap.kind === 'ally-approved') ? (
-            <div className="mb-1.5 flex items-center justify-center gap-1.5 rounded-full border border-cyan-300/65 bg-cyan-950/80 px-2.5 py-0.5 text-[10px] font-bold text-cyan-100 shadow backdrop-blur-md sm:px-3 sm:py-1 sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
-              <span
-                className={`flex items-center gap-1 rounded-full px-2 py-[1px] ${
-                  combatSnap.kind === 'ally-asking'
-                    ? 'bg-cyan-500/15 text-cyan-200'
-                    : 'border border-cyan-300/80 bg-cyan-500/30 text-white'
-                }`}
-              >
-                {combatSnap.kind !== 'ally-asking' && (
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-300" />
-                )}
-                <Zap className="h-3 w-3 shrink-0 text-cyan-300" />
-                <span className="max-w-[96px] truncate sm:max-w-[140px]">
-                  {shortLabel(combatSnap.allySeat)}{' '}
-                  {combatSnap.kind === 'ally-can-ask'
-                    ? 'chọn Xả/Xong'
-                    : combatSnap.kind === 'ally-asking'
-                      ? 'hỏi xả'
-                      : 'xả bài'}
-                </span>
-              </span>
-              <ChevronsRight className="h-3.5 w-3.5 text-cyan-300" />
-              <span
-                className={`flex items-center gap-1 rounded-full px-2 py-[1px] ${
-                  combatSnap.kind === 'ally-asking'
-                    ? 'border border-amber-300/80 bg-amber-500/25 text-amber-100'
-                    : 'bg-rose-500/15 text-rose-200'
-                }`}
-              >
-                {combatSnap.kind === 'ally-asking' ? (
-                  <>
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
-                    <HelpCircle className="h-3 w-3 shrink-0 text-amber-300" />
-                    <span>{shortLabel(combatSnap.defenderSeat)} trả lời?</span>
-                  </>
-                ) : (
-                  <>
-                    <Shield className="h-3 w-3 shrink-0 text-rose-300" />
-                    <span>{shortLabel(combatSnap.defenderSeat)}</span>
-                  </>
-                )}
-              </span>
-            </div>
-          ) : (
-            (() => {
-              const isUndef = combatSnap?.kind === 'undefended';
-              const isAllyPend = isUndef && combatSnap.pendingBoutIsAllyFeed;
-              const attackerDisplay = isUndef
-                ? combatSnap.pendingAttackers.length > 1
-                  ? combatSnap.pendingAttackers.map((i) => shortLabel(i)).join(' & ')
-                  : shortLabel(combatSnap.pendingBoutAttacker)
-                : combatSnap && combatSnap.pendingAttackers.length > 0
-                  ? combatSnap.pendingAttackers.map((i) => shortLabel(i)).join(' & ')
-                  : shortLabel(spotlightSeat);
-              const firstAttSeat = isUndef
-                ? combatSnap?.pendingBoutAttacker ?? null
-                : combatSnap?.pendingAttackers[0] ?? spotlightSeat;
-              const attDot =
-                firstAttSeat !== null && isFourPlayerTeam && !isAllyPend
-                  ? getTeamId(firstAttSeat) === 0
-                    ? 'bg-amber-300'
-                    : 'bg-sky-300'
-                  : null;
-              return (
-                <div
-                  className={`mb-1.5 flex items-center justify-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-bold shadow backdrop-blur-md sm:px-3 sm:py-1 sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px] ${
-                    isAllyPend
-                      ? 'border-cyan-300/60 bg-cyan-950/75 text-cyan-100'
-                      : isUndef
-                        ? 'border-rose-400/60 bg-black/65 text-rose-100'
-                        : 'border-amber-300/45 bg-black/60 text-amber-100'
-                  }`}
-                >
-                  <span
-                    className={`flex items-center gap-1 rounded-full px-2 py-[1px] ${
-                      isUndef
-                        ? isAllyPend
-                          ? 'bg-cyan-500/15 text-cyan-200'
-                          : 'bg-white/10 text-stone-200'
-                        : 'border border-amber-300/75 bg-amber-400/20 text-amber-100'
-                    }`}
-                  >
-                    {!isUndef && (
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
-                    )}
-                    {isAllyPend ? (
-                      <Zap className="h-3 w-3 shrink-0 text-cyan-300" />
-                    ) : (
-                      <Swords className="h-3 w-3 shrink-0 text-amber-300" />
-                    )}
-                    {attDot && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${attDot}`} />}
-                    <span className="max-w-[115px] truncate sm:max-w-[165px]">
-                      {attackerDisplay}
-                      {!isUndef ? ' tấn' : ''}
-                    </span>
-                  </span>
-
-                  <motion.span
-                    animate={{ x: [0, 3, 0] }}
-                    transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut' }}
-                    className="flex items-center"
-                  >
-                    <ChevronsRight
-                      className={`h-3.5 w-3.5 ${
-                        isAllyPend ? 'text-cyan-300' : isUndef ? 'text-rose-300' : 'text-amber-300'
-                      }`}
-                    />
-                  </motion.span>
-
-                  <span
-                    className={`flex items-center gap-1 rounded-full px-2 py-[1px] ${
-                      isUndef
-                        ? 'border border-rose-300/85 bg-rose-500/30 text-white shadow-[0_0_12px_rgba(251,113,133,0.45)]'
-                        : 'bg-rose-500/15 text-rose-200'
-                    }`}
-                  >
-                    {isUndef && (
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-300" />
-                    )}
-                    <Shield className="h-3 w-3 shrink-0 text-rose-300" />
-                    <span className="max-w-[95px] truncate sm:max-w-[130px]">
-                      {shortLabel(baiChu.defenderSeatIndex)}
-                      {isUndef ? ' đỡ' : ''}
-                    </span>
-                  </span>
-                </div>
-              );
-            })()
-          )}
-
+        <div className="flex h-full min-h-0 w-full flex-col items-center justify-center px-1.5 sm:px-3">
           {baiChu.phase === 'playing' &&
             baiChu.allyFeedSeatIndex !== undefined &&
             baiChu.allyFeedSeatIndex !== null &&
@@ -641,44 +716,51 @@ export function BaiChuCenter({
               mySeatIndex === baiChu.defenderSeatIndex ? (
                 <div className="z-20 mb-1.5 flex max-h-[calc(100dvh-96px)] max-w-md flex-col items-center gap-1.5 overflow-y-auto overscroll-contain rounded-2xl border border-cyan-400/65 bg-[#081b24]/95 px-4 py-2 text-center shadow-2xl backdrop-blur-xl mland:px-3 mland:py-1.5">
                   <p className="text-xs font-extrabold text-cyan-200 mland:text-[11px]">
-                    Đồng đội {allyFeedName} hỏi: &laquo;Tôi muốn tấn bạn để xả bài!&raquo;
+                    {allyFeedName} hỏi tấn bạn!
                   </p>
-                  <p className="text-[10px] text-stone-300 mland:text-[9px]">
-                    Nếu đồng ý, bạn bắt buộc phải đỡ (hoặc ôm nếu không đỡ được) và lượt tấn đối thủ sẽ mở lại.
-                  </p>
+                  {!minimalHud && (
+                    <p className="text-[10px] text-stone-300 mland:text-[9px]">
+                      Đồng ý sẽ mở lại lượt đối thủ nếu bạn đỡ được.
+                    </p>
+                  )}
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => onAllyRespond?.(false)}
                       className="interactive-btn min-h-[34px] rounded-full border border-stone-400/45 bg-stone-800 px-3.5 py-1 text-xs font-bold text-stone-200 mland:min-h-[28px] mland:text-[11px]"
                     >
-                      Từ chối (Kết thúc đợt)
+                      Từ chối
                     </button>
                     <button
                       type="button"
                       onClick={() => onAllyRespond?.(true)}
                       className="interactive-btn min-h-[34px] rounded-full bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-1 text-xs font-extrabold text-stone-950 shadow mland:min-h-[28px] mland:text-[11px]"
                     >
-                      Đồng ý cho tấn
+                      Đồng ý
                     </button>
                   </div>
                 </div>
               ) : (
+                !minimalHud && (
+                  <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
+                    Đợi {defSeatName} trả lời {allyFeedName}...
+                  </div>
+                )
+              )
+            ) : !minimalHud ? (
+              baiChu.allyFeedStage === 'approved' ? (
+                <div className="mb-1 rounded-full border border-emerald-400/55 bg-emerald-950/85 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
+                  {defSeatName} đã đồng ý · {allyFeedName} xả bài
+                </div>
+              ) : (
                 <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
-                  Đang chờ {defSeatName} Đồng ý hoặc Từ chối lời hỏi tấn từ {allyFeedName}...
+                  Đợi {allyFeedName} Xả hoặc Kết thúc đợt...
                 </div>
               )
-            ) : baiChu.allyFeedStage === 'approved' ? (
-              <div className="mb-1 rounded-full border border-emerald-400/55 bg-emerald-950/85 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
-                {defSeatName} đã đồng ý! {allyFeedName} chọn bài tấn đồng đội hoặc đổi ý bấm Kết thúc đợt
-              </div>
-            ) : (
-              <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
-                Đang chờ {allyFeedName} chọn «Hỏi tấn đồng đội» hoặc «Kết thúc đợt»...
-              </div>
-            ))}
+            ) : null)}
 
-          {baiChu.phase === 'playing' &&
+          {!minimalHud &&
+            baiChu.phase === 'playing' &&
             baiChu.passedToTeammateFrom !== null &&
             baiChu.bouts.every((b) => b.defense !== null) && (() => {
               const passerName = seatNames[baiChu.passedToTeammateFrom] ?? 'Đồng đội';
@@ -689,18 +771,36 @@ export function BaiChuCenter({
                 <div className="mb-1 rounded-full border border-emerald-400/45 bg-emerald-950/80 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 mland:text-[9px]">
                   {baiChu.finishOrder.length === 0
                     ? `${displayPasser} mời ${attSeatName} tấn!`
-                    : `${passerName} chuyển lượt tấn tiếp cho ${attSeatName}!`}
+                    : `${passerName} nhường ${attSeatName}!`}
                 </div>
               );
             })()}
 
           {/* Attack / Defense Bouts Horizontal Arena */}
           {baiChu.bouts.length === 0 ? (
-            <div className="rounded-full border border-white/15 bg-black/30 px-4 py-1.5 text-[11px] font-medium text-stone-200 mland:py-1 mland:text-[10px]">
-              {spotlightSeat === mySeatIndex
-                ? 'Chọn 1 lá hoặc nhiều lá cùng cấp để tự mở đợt tấn!'
-                : `Đang chờ ${attSeatName} ra bài mở đợt...`}
-            </div>
+            minimalHud ? (
+              <div
+                data-testid="baichu-empty-bouts-icon"
+                title={
+                  spotlightSeat === mySeatIndex
+                    ? 'Lượt bạn mở đợt tấn'
+                    : `Đang chờ ${attSeatName} ra bài`
+                }
+                className={`flex items-center justify-center rounded-full border p-2 shadow backdrop-blur-md ${
+                  spotlightSeat === mySeatIndex
+                    ? 'animate-pulse border-amber-300/75 bg-amber-500/20 text-amber-200'
+                    : 'border-white/15 bg-black/35 text-stone-300'
+                }`}
+              >
+                <Swords className="h-4 w-4" />
+              </div>
+            ) : (
+              <div className="rounded-full border border-white/15 bg-black/30 px-3.5 py-1 text-[11px] font-medium text-stone-200 mland:py-0.5 mland:text-[10px]">
+                {spotlightSeat === mySeatIndex
+                  ? 'Chọn bài mở đợt tấn'
+                  : `Chờ ${attSeatName} mở đợt...`}
+              </div>
+            )
           ) : (
             <div className="relative flex w-full max-w-full items-center justify-center">
               <motion.div
