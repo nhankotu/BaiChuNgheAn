@@ -815,10 +815,6 @@ function getActiveAttackers(room: BaiChuRoomContext): number[] {
   });
 }
 
-function getCoAttackerSeat(room: BaiChuRoomContext, fromSeatIndex: number): number | null {
-  return getActiveAttackers(room).find((idx) => idx !== fromSeatIndex) ?? null;
-}
-
 function getActiveBaiChuTurnSeat(room: BaiChuRoomContext): number | null {
   const bc = room.baiChu;
   if (!bc || room.phase !== 'playing' || bc.finishReveal) return null;
@@ -830,7 +826,12 @@ function getActiveBaiChuTurnSeat(room: BaiChuRoomContext): number | null {
     if (bc.allyFeedSeatIndex !== null) {
       return bc.allyFeedStage === 'asking' ? bc.defenderSeatIndex : bc.allyFeedSeatIndex;
     }
-    return bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex;
+    if (bc.bouts.length === 0) {
+      return bc.attackerSeatIndex;
+    }
+    const pending = getActiveAttackers(room).filter((idx) => !bc.attackersDone.has(idx));
+    const humanPending = pending.find((idx) => !isBaiChuBotControlled(room.seats[idx]));
+    return humanPending ?? pending[0] ?? bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex;
   }
   return null;
 }
@@ -897,8 +898,15 @@ export function scheduleBaiChuTurnTimeout(room: BaiChuRoomContext) {
         room.addSystemChat(
           curBc.allyFeedSeatIndex === activeSeatIdx
             ? `${seat.name} hết giờ — tự động kết thúc đợt.`
-            : `${seat.name} hết giờ tấn thêm — tự động kết thúc lượt.`
+            : `${seat.name} hết giờ tấn thêm — tự động kết thúc đợt.`
         );
+        if (curBc.allyFeedSeatIndex !== activeSeatIdx) {
+          for (const idx of getActiveAttackers(room)) {
+            curBc.attackersDone.add(idx);
+          }
+          maybePromptAllyFeedOrResolve(room);
+          return;
+        }
         handleBaiChuDoneAttack(room, seat.playerId);
       }
     }
@@ -1170,7 +1178,10 @@ export function handleBaiChuAttack(
     bc.allyFeedSeatIndex !== null &&
     bc.allyFeedStage === 'approved' &&
     seat.seatIndex === bc.allyFeedSeatIndex;
-  const isAllowedAttacker = activeAttackers.includes(seat.seatIndex);
+  const isAllowedAttacker =
+    bc.bouts.length === 0
+      ? seat.seatIndex === bc.attackerSeatIndex
+      : activeAttackers.includes(seat.seatIndex);
   if (!isAllyFeedMove && (!isAllowedAttacker || bc.allyFeedSeatIndex !== null)) {
     const waitMsg =
       bc.allyFeedSeatIndex !== null
@@ -1179,22 +1190,16 @@ export function handleBaiChuAttack(
           : bc.allyFeedStage === 'asking'
             ? 'Đang chờ đồng đội trả lời Đồng ý hoặc Từ chối.'
             : 'Đang chờ đồng đội của người đỡ chọn xả bài hoặc kết thúc đợt.'
-        : 'Chỉ phe đang tấn công mới được ra bài tấn.';
+        : bc.bouts.length === 0
+          ? 'Chờ người dẫn lượt đánh mở đợt đầu tiên.'
+          : 'Chỉ phe đang tấn công mới được ra bài tấn.';
     return {
       ok: false,
       error: waitMsg,
     };
   }
   if (bc.bouts.some((b) => !b.defense)) {
-    return { ok: false, error: 'Đợi đối thủ đỡ xong đợt hiện tại trước khi tấn tiếp.' };
-  }
-  if (!isAllyFeedMove && bc.activeAttackerSeatIndex !== null && seat.seatIndex !== bc.activeAttackerSeatIndex) {
-    return {
-      ok: false,
-      error: teamPhase
-        ? 'Đang là lượt tấn của đồng đội — chờ đồng đội đánh hoặc chuyển lượt.'
-        : 'Đang là lượt tấn của người chơi khác — chờ họ đánh hoặc kết thúc lượt.',
-    };
+    return { ok: false, error: 'Đang có bài chưa đỡ trên bàn — đợi đối thủ đỡ xong trước khi tấn tiếp.' };
   }
 
   const uniqueIds = Array.from(new Set(cardIds));
@@ -1289,52 +1294,7 @@ export function handleBaiChuPassAttack(
   room: BaiChuRoomContext,
   playerId: string
 ): { ok: boolean; error?: string } {
-  const bc = room.baiChu;
-  if (
-    !bc ||
-    bc.phase !== 'playing' ||
-    bc.attackerSeatIndex === null ||
-    bc.isOneVsOne ||
-    bc.allyFeedSeatIndex !== null
-  ) {
-    return { ok: false, error: 'Hiện không thể chuyển lượt tấn.' };
-  }
-  if (bc.finishReveal) {
-    return { ok: false, error: 'Đang hiển thị lá bài cuối (5 giây)...' };
-  }
-  const seat = room.seats.find((s) => s?.playerId === playerId);
-  if (!seat || bc.activeAttackerSeatIndex !== seat.seatIndex) {
-    return { ok: false, error: 'Hiện không phải lượt tấn của bạn.' };
-  }
-  if (bc.bouts.length === 0) {
-    return { ok: false, error: 'Bạn phải tự ra bài tấn mở đợt đầu tiên trước khi chuyển lượt tấn.' };
-  }
-  if (bc.bouts.some((b) => !b.defense)) {
-    return { ok: false, error: 'Đang chờ đối thủ đỡ xong đợt hiện tại.' };
-  }
-
-  const nextIdx = getCoAttackerSeat(room, seat.seatIndex);
-  const nextSeat = nextIdx !== null ? room.seats[nextIdx] : null;
-  if (nextIdx === null || !nextSeat) {
-    return { ok: false, error: 'Hiện không có người cùng tấn để chuyển lượt.' };
-  }
-
-  // Unlimited free passing between co-attackers
-  bc.attackersDone.delete(seat.seatIndex);
-  bc.attackersDone.delete(nextIdx);
-  bc.activeAttackerSeatIndex = nextIdx;
-  bc.passedToTeammateFrom = seat.seatIndex;
-  room.turnSeatIndex = nextIdx;
-
-  room.addSystemChat(
-    isFourPlayerTeamPhase(room)
-      ? `${seat.name} chuyển lượt tấn cho đồng đội ${nextSeat.name}.`
-      : `${seat.name} chuyển lượt tấn tiếp cho ${nextSeat.name}.`
-  );
-  scheduleBaiChuTurnTimeout(room);
-  room.broadcastRoom();
-  scheduleBaiChuBotIfNeeded(room);
-  return { ok: true };
+  return handleBaiChuDoneAttack(room, playerId);
 }
 
 export function handleBaiChuDefend(
@@ -1488,6 +1448,14 @@ function maybePromptAllyFeedOrResolve(room: BaiChuRoomContext) {
     (room.seats[defMate]?.cards.length ?? 0) > 0;
 
   if (canAllyFeed) {
+    const fastTempo = room.matchSettings?.fastTempo !== false;
+    const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+    const mateHasMatch = Boolean(room.seats[defMate]?.cards.some((c) => ranks.has(c.rank)));
+    if (fastTempo && !mateHasMatch) {
+      resolveDefenseSuccess(room);
+      return;
+    }
+
     bc.allyFeedSeatIndex = defMate;
     bc.allyFeedStage = 'can-ask';
     bc.activeAttackerSeatIndex = null;
@@ -1532,17 +1500,10 @@ export function handleBaiChuDoneAttack(
     resolveDefenseSuccess(room);
     return { ok: true };
   }
-  const teamPhase = isFourPlayerTeamPhase(room);
   const activeAttackers = getActiveAttackers(room);
   const isAllowed = seat ? activeAttackers.includes(seat.seatIndex) : false;
   if (!seat || !isAllowed || bc.allyFeedSeatIndex !== null) {
-    return { ok: false, error: 'Chỉ phe tấn công mới bấm Kết thúc lượt.' };
-  }
-  if (bc.activeAttackerSeatIndex !== null && seat.seatIndex !== bc.activeAttackerSeatIndex) {
-    return {
-      ok: false,
-      error: teamPhase ? 'Đang là lượt của đồng đội.' : 'Đang là lượt tấn của người chơi khác.',
-    };
+    return { ok: false, error: 'Chỉ phe tấn công mới bấm Xong lượt.' };
   }
   if (bc.bouts.length === 0) {
     return { ok: false, error: 'Bạn phải ra ít nhất 1 lá tấn công.' };
@@ -1559,7 +1520,7 @@ export function handleBaiChuDoneAttack(
   }
 
   bc.activeAttackerSeatIndex = remainingAttacker;
-  bc.passedToTeammateFrom = seat.seatIndex;
+  bc.passedToTeammateFrom = null;
   room.turnSeatIndex = remainingAttacker;
   scheduleBaiChuTurnTimeout(room);
   room.broadcastRoom();
@@ -1783,11 +1744,42 @@ export function handleBaiChuPileOn(
 
   autoMarkPileOnEmpty(room);
   const others = getOtherActiveSeatsForPileOn(room);
-  if (others.every((idx) => bc.pileOnDone.has(idx))) {
-    if (newlyFinished.length > 0) {
-      startBaiChuFinishReveal(room, seat.seatIndex, cards, () => resolveTakingFinish(room));
-      return { ok: true };
+  const allDone = others.every((idx) => bc.pileOnDone.has(idx));
+
+  if (newlyFinished.length > 0) {
+    if (room.takingTimer) {
+      clearTimeout(room.takingTimer);
+      room.takingTimer = null;
     }
+    bc.takingEndsAt = null;
+    startBaiChuFinishReveal(room, seat.seatIndex, cards, () => {
+      const curBc = room.baiChu;
+      if (!curBc) return;
+      const curOthers = getOtherActiveSeatsForPileOn(room);
+      if (curOthers.every((idx) => curBc.pileOnDone.has(idx))) {
+        resolveTakingFinish(room);
+        return;
+      }
+      if (checkEndgameAfterFinish(room, () => resolveTakingFinish(room))) {
+        return;
+      }
+      curBc.phase = 'taking';
+      const pileLimitSec = room.timeSettings.pileOnTimeLimitSec;
+      curBc.takingEndsAt = pileLimitSec !== null ? Date.now() + pileLimitSec * 1000 : null;
+      if (pileLimitSec !== null) {
+        room.takingTimer = setTimeout(() => {
+          if (room.phase === 'playing' && room.baiChu?.phase === 'taking') {
+            resolveTakingFinish(room);
+          }
+        }, pileLimitSec * 1000 + 200);
+      }
+      room.broadcastRoom();
+      scheduleBaiChuBotIfNeeded(room);
+    });
+    return { ok: true };
+  }
+
+  if (allDone) {
     resolveTakingFinish(room);
     return { ok: true };
   }
@@ -2063,14 +2055,20 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
       return;
     }
 
-    // All bouts defended (or 0 bouts) -> check spotlight attacker
+    // All bouts defended (or 0 bouts) -> opening attacker OR any pending co-attacker bot
+    const activeAttackers = getActiveAttackers(room);
+    const pendingAttackers =
+      bc.bouts.length === 0
+        ? bc.attackerSeatIndex !== null && activeAttackers.includes(bc.attackerSeatIndex)
+          ? [bc.attackerSeatIndex]
+          : []
+        : activeAttackers.filter((idx) => !bc.attackersDone.has(idx));
+
     const botAttackerIdx =
-      bc.activeAttackerSeatIndex !== null &&
-      isBaiChuBotControlled(room.seats[bc.activeAttackerSeatIndex])
-        ? bc.activeAttackerSeatIndex
-        : null;
+      pendingAttackers.find((idx) => isBaiChuBotControlled(room.seats[idx])) ?? null;
 
     if (botAttackerIdx === null) return;
+    const hasPendingHuman = pendingAttackers.some((idx) => !isBaiChuBotControlled(room.seats[idx]));
     const attSeat = room.seats[botAttackerIdx]!;
     const defCardsLen = room.seats[bc.defenderSeatIndex!]?.cards.length ?? 0;
     const maxWave = Math.min(defCardsLen, 4);
@@ -2081,10 +2079,23 @@ export function scheduleBaiChuBotIfNeeded(room: BaiChuRoomContext) {
     const willDoneAttack =
       previewWave.length === 0 &&
       !(bc.bouts.length === 0 && maxWave > 0 && pickBotBaiChuAttack(attSeat.cards, bc.bouts, bc.pileOnCards, bc.trumpSuit!));
-    const attackDelay = (willDoneAttack && bc.bouts.length > 0 ? 1500 : 1350) + refillWait;
+    const baseDelay =
+      bc.bouts.length > 0 && hasPendingHuman
+        ? 1850
+        : willDoneAttack && bc.bouts.length > 0
+          ? 1250
+          : 1150;
+    const attackDelay = baseDelay + refillWait;
 
     room.botTimer = setTimeout(() => {
-      if (room.phase !== 'playing' || room.baiChu?.phase !== 'playing') return;
+      if (
+        room.phase !== 'playing' ||
+        room.baiChu?.phase !== 'playing' ||
+        room.baiChu.bouts.some((b) => !b.defense) ||
+        room.baiChu.attackersDone.has(botAttackerIdx)
+      ) {
+        return;
+      }
       const curDefLen = room.seats[bc.defenderSeatIndex!]?.cards.length ?? 0;
       const curMaxWave = Math.min(curDefLen, 4);
       const wave =

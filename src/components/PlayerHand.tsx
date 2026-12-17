@@ -22,7 +22,9 @@ interface PlayerHandProps {
   lastActionType?: BaiChuActionKind;
   canFlickPlay: boolean;
   comboHint?: { text: string; valid: boolean | null } | null;
+  playableCardIds?: Set<string> | null;
   onToggleCard: (cardId: string) => void;
+  onQuickPlayCard?: (cardId: string) => void;
   onSetSelection: (updater: (prev: Set<string>) => Set<string>) => void;
   onFlickPlay: () => void;
 }
@@ -89,12 +91,15 @@ export function PlayerHand({
   lastActionType = null,
   canFlickPlay,
   comboHint,
+  playableCardIds = null,
   onToggleCard,
+  onQuickPlayCard,
   onSetSelection,
   onFlickPlay,
 }: PlayerHandProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const lastTapRef = useRef<{ cardId: string; ts: number }>({ cardId: '', ts: 0 });
   const prevCardIdsRef = useRef<Set<string>>(new Set());
   const prevRoundRef = useRef<number>(roundKey);
   const [containerWidth, setContainerWidth] = useState(380);
@@ -358,6 +363,17 @@ export function PlayerHand({
     }
 
     if (wasMode === 'pending' && initialId) {
+      const now = Date.now();
+      if (
+        onQuickPlayCard &&
+        lastTapRef.current.cardId === initialId &&
+        now - lastTapRef.current.ts <= 340
+      ) {
+        lastTapRef.current = { cardId: '', ts: 0 };
+        onQuickPlayCard(initialId);
+        return;
+      }
+      lastTapRef.current = { cardId: initialId, ts: now };
       onToggleCard(initialId);
     } else if (wasMode === 'flick' && dy < -65 && canFlickPlay) {
       onFlickPlay();
@@ -406,6 +422,10 @@ export function PlayerHand({
         {cards.map((card, idx) => {
           const pairVisual = cardPairMap?.get(card.id) ?? null;
           const isSelected = selectedIds.has(card.id) || Boolean(pairVisual);
+          const isFilteringPlayable =
+            !dealing && playableCardIds !== null && playableCardIds !== undefined;
+          const isCardPlayable =
+            !isFilteringPlayable || playableCardIds.has(card.id) || isSelected;
           const isMeld = meldCardIds?.has(card.id) ?? false;
           const newIdx = newOrderMap.get(card.id);
           const isFreshCard = !dealing && Boolean(freshCardIds?.has(card.id));
@@ -443,7 +463,7 @@ export function PlayerHand({
                 y: pose.y + extraY,
                 rotate: pose.rotate,
                 scale: isSelected ? 1.05 : 1,
-                opacity: 1,
+                opacity: isCardPlayable ? 1 : 0.44,
               }}
               transition={
                 dragLiftY !== 0 && isSelected
@@ -500,7 +520,11 @@ export function PlayerHand({
                 className={
                   isFreshCard && !isSelected
                     ? 'rounded-[9px] ring-2 ring-amber-300/85 shadow-[0_0_16px_rgba(251,191,36,0.48)]'
-                    : ''
+                    : isFilteringPlayable && isCardPlayable && !isSelected
+                      ? 'rounded-[9px] ring-1 ring-emerald-300/80 shadow-[0_0_10px_rgba(52,211,153,0.3)]'
+                      : !isCardPlayable
+                        ? 'brightness-75 saturate-75'
+                        : ''
                 }
                 badgeText={
                   isMeld

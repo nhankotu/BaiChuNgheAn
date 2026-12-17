@@ -14,9 +14,7 @@ import {
   SkipForward,
   Sparkles,
   Swords,
-  Users,
   X,
-  Zap,
 } from 'lucide-react';
 import type { Card, FxBurst, GameMode, SeatId, SeatState, TableTheme } from '../types/card';
 import {
@@ -41,8 +39,10 @@ import {
 import {
   buildDefensePairMaps,
   canAttackBaiChuCards,
+  canDefendBaiChu,
   canPileOnBaiChuCards,
   getBaiChuActiveAttackers,
+  getPlayableBaiChuCardIds,
   getTableRankSet,
   pickBotBaiChuAttackWave,
   pickBotBaiChuDefensePairs,
@@ -54,12 +54,21 @@ import {
 import { useSoloBaiChu } from '../engine/useSoloBaiChu';
 import { cardSfx } from '../audio/cardSfx';
 import { useCardDrawReveal } from '../hooks/useCardDrawReveal';
-import { BaiChuAttackFxOverlay, getBaiChuSeatCombatRole } from './BaiChuAttackFxOverlay';
+import {
+  BaiChuAttackFxOverlay,
+  getBaiChuSeatCombatRole,
+  isBaiChuSeatActingNow,
+} from './BaiChuAttackFxOverlay';
 import { BaiChuCenter } from './BaiChuCenter';
 import { DrawRevealOverlay } from './DrawRevealOverlay';
 import { FxCanvas } from './FxCanvas';
 import { MobileLandscapeGuard } from './MobileLandscapeGuard';
-import { OpponentSeat } from './OpponentSeat';
+import {
+  COMBAT_ROLE_META,
+  CombatRoleIcon,
+  OpponentSeat,
+  getCombatPillClass,
+} from './OpponentSeat';
 import { PlayerHand } from './PlayerHand';
 import { PlayingCard } from './PlayingCard';
 import { TableCenter } from './TableCenter';
@@ -270,6 +279,10 @@ export function SoloDemoTable({
 
   const bcState = mode === 'baichu' ? soloBaiChu.state : null;
   const bc = bcState?.baiChu ?? null;
+  const seatCardCounts = useMemo(
+    () => (bcState ? bcState.seats.map((s) => s.cards.length) : [0, 0, 0, 0]),
+    [bcState]
+  );
   const activeBottomCards =
     mode === 'baichu' && bcState ? bcState.seats[0].cards : seats.bottom.cards;
 
@@ -280,7 +293,6 @@ export function SoloDemoTable({
   );
 
   const isBcTeamPhase = bc !== null && !bc.isOneVsOne && bc.finishOrder.length === 0;
-  const bcSpotlightSeat = bc ? bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex : null;
   const bcActiveAttackers = useMemo(
     () =>
       bc && bcState
@@ -296,7 +308,6 @@ export function SoloDemoTable({
         : [],
     [bc, bcState]
   );
-  const bcCoAttackerIdx = bcActiveAttackers.find((idx) => idx !== 0) ?? null;
   const isBcAttackerTeam =
     bc !== null &&
     bc.phase === 'playing' &&
@@ -306,9 +317,14 @@ export function SoloDemoTable({
     !bc.finishReveal &&
     bc.phase === 'playing' &&
     bc.allyFeedSeatIndex == null &&
-    bcSpotlightSeat === 0 &&
     !bc.finishOrder.includes(0) &&
-    !bc.bouts.some((b) => !b.defense);
+    !bc.bouts.some((b) => !b.defense) &&
+    (bc.bouts.length === 0
+      ? bc.attackerSeatIndex === 0
+      : bcActiveAttackers.includes(0));
+  const isBcMyCoAttackDone = Boolean(
+    isBcMyActiveAttack && bc && bc.bouts.length > 0 && bc.attackersDone.includes(0)
+  );
   const isBcMyAllyCanAsk =
     bc !== null &&
     !bc.finishReveal &&
@@ -333,12 +349,6 @@ export function SoloDemoTable({
     bc.allyFeedSeatIndex === 0 &&
     bc.allyFeedStage === 'approved' &&
     !bc.bouts.some((b) => !b.defense);
-  const bcCanPassToMate =
-    isBcMyActiveAttack &&
-    bc !== null &&
-    bc.bouts.length > 0 &&
-    !bc.isOneVsOne &&
-    bcCoAttackerIdx !== null;
   const bcDefenderCardCount =
     bc && bcState && bc.defenderSeatIndex !== null ? bcState.seats[bc.defenderSeatIndex].cards.length : 0;
 
@@ -378,6 +388,7 @@ export function SoloDemoTable({
     bc.phase === 'taking' &&
     bc.defenderSeatIndex !== 0 &&
     !bc.finishOrder.includes(0) &&
+    !bc.pileOnDone.includes(0) &&
     activeBottomCards.length > 0;
 
   const undefendedBouts = useMemo(() => (bc ? bc.bouts.filter((b) => !b.defense) : []), [bc]);
@@ -526,31 +537,25 @@ export function SoloDemoTable({
         }
         if (bc.bouts.length > 0 && !canBcAttackerAddMore) {
           return {
-            text:
-              bc.isOneVsOne || !bcCanPassToMate
-                ? 'Không còn lá cùng cấp — bấm «Kết thúc lượt» để bốc bài & đổi lượt'
-                : isBcTeamPhase
-                  ? 'Không còn lá cùng cấp — bấm «Mời đồng đội» hoặc «Kết thúc lượt»'
-                  : 'Không còn lá cùng cấp — bấm «Chuyển lượt tấn» hoặc «Kết thúc lượt»',
+            text: isBcMyCoAttackDone
+              ? 'Đã báo Xong lượt · Đang chờ đồng đội...'
+              : 'Không còn lá cùng cấp — bấm «Xong lượt» (hoặc nhấp đúp lá sáng nếu có)',
             valid: null,
           };
         }
         return {
           text:
             bc.bouts.length === 0
-              ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (tối đa ${bcDefenderCardCount} lá)`
-              : `Tấn thêm cùng cấp trên bàn (tối đa ${bcDefenderCardCount} lá)${!bcCanPassToMate ? ' hoặc Kết thúc lượt' : isBcTeamPhase ? ', Mời đồng đội hoặc Kết thúc lượt' : ', Chuyển lượt tấn hoặc Kết thúc lượt'}`,
+              ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (nhấp đúp đánh nhanh, tối đa ${bcDefenderCardCount} lá)`
+              : isBcMyCoAttackDone
+                ? 'Đã báo Xong lượt · Có thể chọn bài tấn lại hoặc đợi đồng đội xong'
+                : `Cả 2 đồng đội cùng tấn tự do: chọn hoặc nhấp đúp lá sáng để tấn (tối đa ${bcDefenderCardCount} lá)`,
           valid: null,
         };
       }
       if (isBcAttackerTeam) {
         if (bc.bouts.some((b) => !b.defense)) return { text: 'Đợi đối thủ đỡ hoặc ôm...', valid: null };
-        const fallbackLabel = isBcTeamPhase ? 'Đồng đội' : 'Người chơi khác';
-        const attName =
-          bcSpotlightSeat !== null
-            ? bcState?.seats[bcSpotlightSeat]?.name ?? fallbackLabel
-            : fallbackLabel;
-        return { text: `Đang chờ ${attName} tấn hoặc chuyển lượt...`, valid: null };
+        return { text: 'Đợi lượt tấn mở đợt...', valid: null };
       }
       return { text: 'Đợi lượt tấn công / phòng thủ...', valid: null };
     }
@@ -576,7 +581,37 @@ export function SoloDemoTable({
     if (!res.combo) return { text: 'Bộ bài chưa hợp lệ', valid: false };
     if (!res.valid) return { text: `${res.combo.label} · Chưa thắng được bài trên bàn`, valid: false };
     return { text: res.isChop ? `${res.combo.label} · CHẶT ĐƯỢC!` : `${res.combo.label} · Hợp lệ`, valid: true };
-  }, [mode, winnerInfo, bcState, bc, bcSpotlightSeat, isBcTeamPhase, isBcDefender, isBcMyActiveAttack, isBcMyAllyCanAsk, canBcAllyFeedMatch, isBcMyAllyAsking, isBcMyAllyApproved, canBcAttackerAddMore, bcCanPassToMate, isBcAttackerTeam, bcDefenderCardCount, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
+  }, [mode, winnerInfo, bcState, bc, isBcDefender, isBcMyActiveAttack, isBcMyCoAttackDone, isBcMyAllyCanAsk, canBcAllyFeedMatch, isBcMyAllyAsking, isBcMyAllyApproved, canBcAttackerAddMore, isBcAttackerTeam, bcDefenderCardCount, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
+
+  const baiChuPlayableIds = useMemo(() => {
+    if (mode !== 'baichu' || !bc || bc.finishReveal) return null;
+    return getPlayableBaiChuCardIds({
+      hand: activeBottomCards,
+      trumpSuit: bc.trumpSuit,
+      bouts: bc.bouts,
+      pileOnCards: bc.pileOnCards,
+      isAttacking: (isBcMyActiveAttack && !isBcMyCoAttackDone) || isBcMyAllyApproved,
+      isDefending: isBcDefender,
+      isTakingSender: isBcTakingParticipant,
+      defenderCardCount: bcDefenderCardCount,
+      targetBoutId: activeTargetBout?.id ?? null,
+      pairedBoutIds,
+      pairedCardIds: new Set(defensePairs.map((p) => p.cardId)),
+    });
+  }, [
+    mode,
+    bc,
+    activeBottomCards,
+    isBcMyActiveAttack,
+    isBcMyCoAttackDone,
+    isBcMyAllyApproved,
+    isBcDefender,
+    isBcTakingParticipant,
+    bcDefenderCardCount,
+    activeTargetBout?.id,
+    pairedBoutIds,
+    defensePairs,
+  ]);
 
   const canPlaySelected = useMemo(() => {
     if (mode === 'baichu' && bc) {
@@ -830,6 +865,72 @@ export function SoloDemoTable({
     [mode, isBcDefender, bc?.trumpSuit, activeBottomCards, defensePairs, activeTargetBout?.id, undefendedBouts, triggerFx]
   );
 
+  const handleQuickPlayCard = useCallback(
+    (cardId: string) => {
+      if (winnerInfo) return;
+      const card = activeBottomCards.find((c) => c.id === cardId);
+      if (!card) return;
+      if (mode === 'baichu' && bc && !bc.finishReveal) {
+        if (isBcDefender && bc.trumpSuit) {
+          if (defensePairs.some((p) => p.cardId === cardId)) {
+            soloBaiChu.defendCards(defensePairs);
+            setDefensePairs([]);
+            setSelectedBoutId(null);
+            return;
+          }
+          if (
+            undefendedBouts.length === 1 &&
+            canDefendBaiChu(undefendedBouts[0].attack, card, bc.trumpSuit)
+          ) {
+            soloBaiChu.defendCards([{ boutId: undefendedBouts[0].id, cardId }]);
+            setDefensePairs([]);
+            setSelectedBoutId(null);
+          }
+          return;
+        }
+        if (isBcTakingParticipant) {
+          if (canPileOnBaiChuCards([card], bc.bouts, bc.pileOnCards).valid) {
+            soloBaiChu.pileOnCards(0, [cardId]);
+            setSelectedIds(new Set());
+          }
+          return;
+        }
+        if (isBcMyActiveAttack || isBcMyAllyApproved) {
+          if (canAttackBaiChuCards([card], bc.bouts, bc.pileOnCards, bcDefenderCardCount).valid) {
+            soloBaiChu.attackCards(0, [cardId]);
+            setSelectedIds(new Set());
+          }
+        }
+        return;
+      }
+      if (turn !== 'bottom') return;
+      if (mode === 'tlmn' || mode === 'sam') {
+        const prev = currentTrick.length > 0 && lastPlaySeat !== 'bottom' ? currentTrick : null;
+        const ok =
+          mode === 'tlmn' ? canBeatTlmn([card], prev).valid : canBeatSam([card], prev).valid;
+        if (ok) executePlayCards('bottom', [card]);
+      }
+    },
+    [
+      winnerInfo,
+      activeBottomCards,
+      mode,
+      bc,
+      isBcDefender,
+      defensePairs,
+      undefendedBouts,
+      soloBaiChu,
+      isBcTakingParticipant,
+      isBcMyActiveAttack,
+      isBcMyAllyApproved,
+      bcDefenderCardCount,
+      turn,
+      currentTrick,
+      lastPlaySeat,
+      executePlayCards,
+    ]
+  );
+
   const handleSortHand = () => {
     cardSfx.unlock();
     cardSfx.playCardTap(true);
@@ -1048,6 +1149,7 @@ export function SoloDemoTable({
               <BaiChuAttackFxOverlay
                 baiChu={bc}
                 viewerSeatIndex={0}
+                seatCardCounts={seatCardCounts}
                 seatNames={bcState?.seats.map((s) => s.name)}
               />
               <div className="absolute right-3 top-2.5 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md mland:right-2.5 mland:top-10 mland:text-[9px]">
@@ -1089,16 +1191,13 @@ export function SoloDemoTable({
               }
               isTurn={
                 mode === 'baichu'
-                  ? bc?.phase === 'playing' &&
-                    (bc.defenderSeatIndex === 2 ||
-                      (bc.bouts.every((b) => b.defense) &&
-                        (bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex) === 2))
+                  ? isBaiChuSeatActingNow(bc, 2, seatCardCounts)
                   : turn === 'top' && !winnerInfo
               }
               mode={mode}
               micEnabled={micEnabled}
               layoutPosition="top"
-              combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 2) : null}
+              combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 2, seatCardCounts) : null}
               hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
             />
           </div>
@@ -1110,16 +1209,13 @@ export function SoloDemoTable({
                   seat={mode === 'baichu' ? toBaiChuDisplay(3, 'enemy') : toSeatDisplay(seats.left)}
                   isTurn={
                     mode === 'baichu'
-                      ? bc?.phase === 'playing' &&
-                        (bc.defenderSeatIndex === 3 ||
-                          (bc.bouts.every((b) => b.defense) &&
-                            (bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex) === 3))
+                      ? isBaiChuSeatActingNow(bc, 3, seatCardCounts)
                       : turn === 'left' && !winnerInfo
                   }
                   mode={mode}
                   micEnabled={micEnabled}
                   layoutPosition="left"
-                  combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 3) : null}
+                  combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 3, seatCardCounts) : null}
                   hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
                 />
               )}
@@ -1135,6 +1231,7 @@ export function SoloDemoTable({
                   roundKey={roundKey}
                   fourColor={fourColor}
                   seatNames={bcState.seats.map((s) => s.name)}
+                  seatCardCounts={seatCardCounts}
                   selectedBoutId={activeTargetBout?.id ?? null}
                   boutPairMap={isBcDefender ? boutPairMap : undefined}
                   fxEvent={fxEvent}
@@ -1177,16 +1274,13 @@ export function SoloDemoTable({
                   seat={mode === 'baichu' ? toBaiChuDisplay(1, 'enemy') : toSeatDisplay(seats.right)}
                   isTurn={
                     mode === 'baichu'
-                      ? bc?.phase === 'playing' &&
-                        (bc.defenderSeatIndex === 1 ||
-                          (bc.bouts.every((b) => b.defense) &&
-                            (bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex) === 1))
+                      ? isBaiChuSeatActingNow(bc, 1, seatCardCounts)
                       : turn === 'right' && !winnerInfo
                   }
                   mode={mode}
                   micEnabled={micEnabled}
                   layoutPosition="right"
-                  combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 1) : null}
+                  combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 1, seatCardCounts) : null}
                   hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
                 />
               )}
@@ -1245,6 +1339,8 @@ export function SoloDemoTable({
                 lastActionType={bc?.lastActionType ?? null}
                 canFlickPlay={canPlaySelected}
                 comboHint={comboHint}
+                playableCardIds={baiChuPlayableIds}
+                onQuickPlayCard={handleQuickPlayCard}
                 onToggleCard={handleToggleCard}
                 onSetSelection={setSelectedIds}
                 onFlickPlay={handleBottomPlay}
@@ -1258,45 +1354,34 @@ export function SoloDemoTable({
             <button
               type="button"
               onClick={onExitSolo}
-              className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-amber-300/35 bg-black/55 px-3 py-2 text-xs font-bold text-amber-200 backdrop-blur-md mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
+              aria-label="Chơi Online 4 Người"
+              className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-amber-300/35 bg-black/55 px-3 py-2 text-xs font-bold text-amber-200 backdrop-blur-md mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Chơi Online 4 Người</span>
+              <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+              <span className="mland:hidden">Chơi Online 4 Người</span>
+              <span className="hidden mland:inline">Online 4P</span>
             </button>
             {(() => {
               const bottomRole =
-                mode === 'baichu' && !soloWinner ? getBaiChuSeatCombatRole(bc, 0) : null;
-              if (!bottomRole || bottomRole === 'co-attacker') return null;
+                mode === 'baichu' && !soloWinner
+                  ? getBaiChuSeatCombatRole(bc, 0, seatCardCounts)
+                  : null;
+              if (!bottomRole) return null;
+              const roleMeta = COMBAT_ROLE_META[bottomRole];
               return (
                 <span
-                  className={`hidden items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-extrabold sm:flex mland:flex mland:px-1.5 mland:py-0.5 mland:text-[9px] ${
-                    bottomRole === 'attacker'
-                      ? 'border-amber-300/75 bg-amber-500/20 text-amber-100'
-                      : bottomRole === 'ally-feed'
-                        ? 'border-cyan-300/75 bg-cyan-500/20 text-cyan-100'
-                        : 'border-rose-400/80 bg-rose-600/30 text-rose-100'
-                  }`}
+                  className={`hidden items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-extrabold sm:flex mland:flex mland:px-1.5 mland:py-0.5 mland:text-[9px] ${getCombatPillClass(
+                    roleMeta
+                  )}`}
                 >
-                  {bottomRole === 'attacker' && <Swords className="h-3 w-3 text-amber-300" />}
-                  {bottomRole === 'ally-feed' && <Zap className="h-3 w-3 text-cyan-300" />}
-                  {(bottomRole === 'defender' || bottomRole === 'taking') && (
-                    <Shield className="h-3 w-3 text-rose-300" />
-                  )}
-                  <span>
-                    {bottomRole === 'attacker'
-                      ? 'Bạn Tấn'
-                      : bottomRole === 'ally-feed'
-                        ? 'Bạn Xả bài'
-                        : bottomRole === 'taking'
-                          ? 'Ôm bài'
-                          : 'Bạn Đỡ'}
-                  </span>
+                  <CombatRoleIcon role={bottomRole} className="h-3 w-3 shrink-0" />
+                  <span>{roleMeta.selfLabel}</span>
                 </span>
               );
             })()}
           </div>
 
-          <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5 sm:gap-2 mland:flex-nowrap mland:gap-1">
             {soloWinner && endedModalDismissed ? (
               <>
                 <button
@@ -1322,10 +1407,10 @@ export function SoloDemoTable({
               type="button"
               onClick={handleSortHand}
               aria-label="Xếp bài"
-              className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-stone-100 backdrop-blur-md mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
+              className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-stone-100 backdrop-blur-md mland:min-h-[34px] mland:px-2 mland:py-1 mland:text-[11px]"
             >
               <ArrowUpDown className="h-3.5 w-3.5 text-amber-300" />
-              <span className="hidden sm:inline">Xếp bài</span>
+              <span className="hidden sm:inline mland:hidden">Xếp bài</span>
             </button>
 
             {(selectedIds.size > 0 || defensePairs.length > 0) && (
@@ -1351,10 +1436,10 @@ export function SoloDemoTable({
                   : !isPlayerTurn
               }
               aria-label="Gợi ý"
-              className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 disabled:opacity-40 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
+              className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 disabled:opacity-40 mland:min-h-[34px] mland:px-2 mland:py-1 mland:text-[11px]"
             >
               <Lightbulb className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Gợi ý</span>
+              <span className="hidden sm:inline mland:hidden">Gợi ý</span>
             </button>
 
             {mode === 'baichu' && bc ? (
@@ -1364,7 +1449,7 @@ export function SoloDemoTable({
                     <button
                       type="button"
                       onClick={() => soloBaiChu.takeCards()}
-                      className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                      className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-400/45 bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                     >
                       <Hand className="h-3.5 w-3.5" />
                       <span>Ôm bài</span>
@@ -1373,7 +1458,7 @@ export function SoloDemoTable({
                       type="button"
                       onClick={handleBottomPlay}
                       disabled={!canPlaySelected}
-                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                      className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                     >
                       <Shield className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                       <span>
@@ -1385,41 +1470,40 @@ export function SoloDemoTable({
 
                 {isBcMyActiveAttack && (
                   <>
-                    {bcCanPassToMate && (
-                      <button
-                        type="button"
-                        onClick={() => soloBaiChu.passAttackToTeammate(0)}
-                        className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
-                      >
-                        <Users className="h-3.5 w-3.5" />
-                        <span>{isBcTeamPhase ? 'Mời đồng đội' : 'Chuyển lượt tấn'}</span>
-                      </button>
-                    )}
-                    {bc.bouts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => soloBaiChu.doneAttack(0)}
-                        className={`interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px] ${
-                          !canBcAttackerAddMore
-                            ? 'animate-pulse border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 text-stone-950 shadow-[0_0_18px_rgba(16,185,129,0.45)]'
-                            : 'border-stone-400/35 bg-stone-800/85 text-stone-200'
-                        }`}
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        <span>Kết thúc lượt</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleBottomPlay}
-                      disabled={!canPlaySelected}
-                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
-                    >
-                      <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
-                      <span>
-                        {selectedCards.length > 1 ? `Tấn công (${selectedCards.length})` : 'Tấn công'}
+                    {isBcMyCoAttackDone ? (
+                      <span className="flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-full border border-emerald-400/50 bg-emerald-950/85 px-2.5 py-1 text-[11px] font-bold text-emerald-200">
+                        <Check className="h-3.5 w-3.5 text-emerald-300" />
+                        <span>Đã xong</span>
                       </span>
-                    </button>
+                    ) : (
+                      bc.bouts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => soloBaiChu.doneAttack(0)}
+                          className={`interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-2 text-xs font-bold mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px] ${
+                            !canBcAttackerAddMore
+                              ? 'animate-pulse border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 text-stone-950 shadow-[0_0_18px_rgba(16,185,129,0.45)]'
+                              : 'border-stone-400/35 bg-stone-800/85 text-stone-200'
+                          }`}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Xong lượt</span>
+                        </button>
+                      )
+                    )}
+                    {(!isBcMyCoAttackDone || selectedCards.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={handleBottomPlay}
+                        disabled={!canPlaySelected}
+                        className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f4d47c] to-[#c48f29] px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                      >
+                        <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
+                        <span>
+                          {selectedCards.length > 1 ? `Tấn công (${selectedCards.length})` : 'Tấn công'}
+                        </span>
+                      </button>
+                    )}
                   </>
                 )}
 
@@ -1428,21 +1512,23 @@ export function SoloDemoTable({
                     <button
                       type="button"
                       onClick={() => soloBaiChu.doneAttack(0)}
-                      className={`interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px] ${
+                      className={`interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300/75 bg-gradient-to-r from-emerald-400 to-teal-500 px-3 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_16px_rgba(16,185,129,0.4)] mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px] ${
                         !canBcAllyFeedMatch ? 'animate-pulse' : ''
                       }`}
                     >
                       <Check className="h-3.5 w-3.5" />
-                      <span>Kết thúc đợt</span>
+                      <span className="mland:hidden">Kết thúc đợt</span>
+                      <span className="hidden mland:inline">Xong đợt</span>
                     </button>
                     <button
                       type="button"
                       disabled={!canBcAllyFeedMatch}
                       onClick={() => soloBaiChu.askAllyFeed(0)}
-                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                      className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                     >
                       <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
-                      <span>Hỏi tấn đồng đội</span>
+                      <span className="mland:hidden">Hỏi tấn đồng đội</span>
+                      <span className="hidden mland:inline">Hỏi xả bài</span>
                     </button>
                   </>
                 )}
@@ -1452,16 +1538,17 @@ export function SoloDemoTable({
                     <button
                       type="button"
                       onClick={() => soloBaiChu.doneAttack(0)}
-                      className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-stone-400/45 bg-stone-800/90 px-3 py-2 text-xs font-bold text-stone-200 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
+                      className="interactive-btn flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-stone-400/45 bg-stone-800/90 px-3 py-2 text-xs font-bold text-stone-200 mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      <span>Thôi · Kết thúc đợt</span>
+                      <span className="mland:hidden">Thôi · Kết thúc đợt</span>
+                      <span className="hidden mland:inline">Thôi · Xong</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleBottomPlay}
                       disabled={!canPlaySelected}
-                      className="interactive-btn flex min-h-[44px] items-center gap-1.5 rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-4 mland:py-1 mland:text-[11px]"
+                      className="interactive-btn flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-300/60 bg-gradient-to-r from-cyan-400 to-sky-500 px-4 py-2 text-xs font-extrabold uppercase text-stone-950 shadow-lg disabled:opacity-35 mland:min-h-[34px] mland:px-3 mland:py-1 mland:text-[11px]"
                     >
                       <Swords className="h-4 w-4 mland:h-3.5 mland:w-3.5" />
                       <span>

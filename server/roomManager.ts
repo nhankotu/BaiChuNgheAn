@@ -165,6 +165,7 @@ function sanitizeMatchSettings(raw?: Partial<RoomMatchSettings> | null): RoomMat
   return {
     targetPoints,
     allowSpectatorReveal: Boolean(raw.allowSpectatorReveal),
+    fastTempo: raw.fastTempo !== undefined ? Boolean(raw.fastTempo) : DEFAULT_MATCH_SETTINGS.fastTempo,
   };
 }
 
@@ -990,11 +991,15 @@ export class RoomManager {
     if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới chỉnh được luật điểm.' };
     if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu, chưa thể đổi luật điểm.' };
 
-    room.matchSettings = sanitizeMatchSettings(rawSettings);
+    room.matchSettings = sanitizeMatchSettings({
+      ...room.matchSettings,
+      ...rawSettings,
+    });
     const targetTxt =
       room.matchSettings.targetPoints === null ? 'Đánh tự do' : `Chạm ${room.matchSettings.targetPoints} điểm`;
     const viewTxt = room.matchSettings.allowSpectatorReveal ? 'Người xem thấy bài mở' : 'Người xem úp bài kín';
-    this.addSystemChat(room, `Chủ bàn cập nhật: ${targetTxt} · ${viewTxt}.`);
+    const tempoTxt = room.matchSettings.fastTempo !== false ? 'Nhịp nhanh' : 'Kín bài';
+    this.addSystemChat(room, `Chủ bàn cập nhật: ${targetTxt} · ${viewTxt} · ${tempoTxt}.`);
     this.onRoomBroadcast(room);
     this.onLobbyBroadcast();
     return { ok: true };

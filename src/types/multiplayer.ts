@@ -22,11 +22,13 @@ export interface RoomTimeSettings {
 export interface RoomMatchSettings {
   targetPoints: number | null;
   allowSpectatorReveal: boolean;
+  fastTempo?: boolean;
 }
 
 export const DEFAULT_MATCH_SETTINGS: RoomMatchSettings = {
   targetPoints: 5,
   allowSpectatorReveal: false,
+  fastTempo: true,
 };
 
 export const TARGET_POINT_PRESETS: { value: number | null; label: string }[] = [

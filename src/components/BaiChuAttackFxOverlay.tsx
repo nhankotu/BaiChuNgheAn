@@ -1,51 +1,277 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { getBaiChuActiveAttackers } from '../engine/baiChu';
 import type { BaiChuClientState } from '../types/multiplayer';
 import type { SeatCombatRole } from './OpponentSeat';
 
-export function getBaiChuSeatCombatRole(
+export type CombatTone = 'attack' | 'ally' | 'taking';
+
+export interface ActiveBeam {
+  fromSeat: number;
+  toSeat: number;
+  tone: CombatTone;
+}
+
+export type BaiChuCombatPhaseKind =
+  | 'taking'
+  | 'undefended'
+  | 'ally-can-ask'
+  | 'ally-asking'
+  | 'ally-approved'
+  | 'opening'
+  | 'follow-up';
+
+export interface BaiChuCombatSnapshot {
+  kind: BaiChuCombatPhaseKind;
+  beams: ActiveBeam[];
+  actingSeats: number[];
+  pendingAttackers: number[];
+  doneAttackers: number[];
+  pendingPileSenders: number[];
+  donePileSenders: number[];
+  pendingBoutAttacker: number | null;
+  pendingBoutIsAllyFeed: boolean;
+  defenderSeat: number | null;
+  allySeat: number | null;
+}
+
+export function getBaiChuPendingPileSenders(
   bc: BaiChuClientState | null,
-  seatIdx: number
-): SeatCombatRole {
+  seatCardCounts?: number[]
+): number[] {
+  if (!bc || bc.phase !== 'taking' || bc.defenderSeatIndex === null) return [];
+  const countAt = (idx: number) => seatCardCounts?.[idx] ?? 1;
+  return bc.activeSeatIndices.filter(
+    (idx) =>
+      idx !== bc.defenderSeatIndex &&
+      !bc.finishOrder.includes(idx) &&
+      !bc.pileOnDone.includes(idx) &&
+      countAt(idx) > 0
+  );
+}
+
+export function computeBaiChuCombatSnapshot(
+  bc: BaiChuClientState | null,
+  seatCardCounts?: number[]
+): BaiChuCombatSnapshot | null {
   if (!bc || bc.finishReveal || (bc.phase !== 'playing' && bc.phase !== 'taking')) {
     return null;
   }
+
+  const countAt = (idx: number) => seatCardCounts?.[idx] ?? 1;
+  const defIdx = bc.defenderSeatIndex;
+
+  // 1. Taking phase: ONLY pending pile-on senders are acting, arrows from each pending sender -> defender
   if (bc.phase === 'taking') {
-    if (bc.defenderSeatIndex === seatIdx) return 'taking';
-    const attIdx = bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex;
-    if (attIdx === seatIdx) return 'attacker';
+    const pendingSenders = getBaiChuPendingPileSenders(bc, seatCardCounts);
+    const doneSenders = bc.activeSeatIndices.filter(
+      (idx) =>
+        idx !== defIdx &&
+        !bc.finishOrder.includes(idx) &&
+        bc.pileOnDone.includes(idx) &&
+        countAt(idx) > 0
+    );
+    const beams: ActiveBeam[] =
+      defIdx !== null
+        ? pendingSenders
+            .filter((fromSeat) => fromSeat !== defIdx)
+            .map((fromSeat) => ({ fromSeat, toSeat: defIdx, tone: 'taking' }))
+        : [];
+    return {
+      kind: 'taking',
+      beams,
+      actingSeats: pendingSenders,
+      pendingAttackers: [],
+      doneAttackers: [],
+      pendingPileSenders: pendingSenders,
+      donePileSenders: doneSenders,
+      pendingBoutAttacker: null,
+      pendingBoutIsAllyFeed: false,
+      defenderSeat: defIdx,
+      allySeat: null,
+    };
+  }
+
+  // 2. Playing phase with undefended bout(s): ONLY defender is acting; arrow strictly from pending attacker -> defender
+  const undefended = [...bc.bouts].reverse().find((b) => !b.defense);
+  if (undefended) {
+    const tone: CombatTone = undefended.isAllyFeed ? 'ally' : 'attack';
+    const beams: ActiveBeam[] =
+      defIdx !== null && undefended.attackerSeatIndex !== defIdx
+        ? [{ fromSeat: undefended.attackerSeatIndex, toSeat: defIdx, tone }]
+        : [];
+    return {
+      kind: 'undefended',
+      beams,
+      actingSeats: defIdx !== null ? [defIdx] : [],
+      pendingAttackers: [],
+      doneAttackers: [],
+      pendingPileSenders: [],
+      donePileSenders: [],
+      pendingBoutAttacker: undefended.attackerSeatIndex,
+      pendingBoutIsAllyFeed: Boolean(undefended.isAllyFeed),
+      defenderSeat: defIdx,
+      allySeat: undefended.isAllyFeed ? undefended.attackerSeatIndex : null,
+    };
+  }
+
+  // 3. Playing phase ally-feed prompt/ask/approved: strictly ally -> defender (never old attacker!)
+  if (bc.allyFeedSeatIndex !== undefined && bc.allyFeedSeatIndex !== null) {
+    const allyIdx = bc.allyFeedSeatIndex;
+    const stage = bc.allyFeedStage ?? 'can-ask';
+    const kind: BaiChuCombatPhaseKind =
+      stage === 'asking'
+        ? 'ally-asking'
+        : stage === 'approved'
+          ? 'ally-approved'
+          : 'ally-can-ask';
+    const beams: ActiveBeam[] =
+      defIdx !== null && allyIdx !== defIdx
+        ? [{ fromSeat: allyIdx, toSeat: defIdx, tone: 'ally' }]
+        : [];
+    const actingSeats =
+      stage === 'asking' ? (defIdx !== null ? [defIdx] : []) : [allyIdx];
+    return {
+      kind,
+      beams,
+      actingSeats,
+      pendingAttackers: [],
+      doneAttackers: [],
+      pendingPileSenders: [],
+      donePileSenders: [],
+      pendingBoutAttacker: null,
+      pendingBoutIsAllyFeed: false,
+      defenderSeat: defIdx,
+      allySeat: allyIdx,
+    };
+  }
+
+  // 4. Opening wave (0 bouts): strictly leader/primary attacker -> defender
+  if (bc.bouts.length === 0) {
+    const attIdx = bc.attackerSeatIndex;
+    const validAtt = attIdx !== null && !bc.finishOrder.includes(attIdx) && countAt(attIdx) > 0 ? attIdx : null;
+    const beams: ActiveBeam[] =
+      validAtt !== null && defIdx !== null && validAtt !== defIdx
+        ? [{ fromSeat: validAtt, toSeat: defIdx, tone: 'attack' }]
+        : [];
+    return {
+      kind: 'opening',
+      beams,
+      actingSeats: validAtt !== null ? [validAtt] : [],
+      pendingAttackers: validAtt !== null ? [validAtt] : [],
+      doneAttackers: [],
+      pendingPileSenders: [],
+      donePileSenders: [],
+      pendingBoutAttacker: null,
+      pendingBoutIsAllyFeed: false,
+      defenderSeat: defIdx,
+      allySeat: null,
+    };
+  }
+
+  // 5. Follow-up wave (all defended, waiting for pending attacker(s) to attack or finish)
+  const activeAttackers = getBaiChuActiveAttackers({
+    isOneVsOne: bc.isOneVsOne,
+    activeSeatIndices: bc.activeSeatIndices,
+    finishOrder: bc.finishOrder,
+    attackerSeatIndex: bc.attackerSeatIndex,
+    defenderSeatIndex: bc.defenderSeatIndex,
+    direction: bc.direction,
+    getCardCount: countAt,
+  });
+  const pendingAttackers = activeAttackers.filter((idx) => !bc.attackersDone.includes(idx));
+  const doneAttackers = activeAttackers.filter((idx) => bc.attackersDone.includes(idx));
+  const beams: ActiveBeam[] =
+    defIdx !== null
+      ? pendingAttackers
+          .filter((fromSeat) => fromSeat !== defIdx)
+          .map((fromSeat) => ({ fromSeat, toSeat: defIdx, tone: 'attack' }))
+      : [];
+
+  return {
+    kind: 'follow-up',
+    beams,
+    actingSeats: pendingAttackers,
+    pendingAttackers,
+    doneAttackers,
+    pendingPileSenders: [],
+    donePileSenders: [],
+    pendingBoutAttacker: null,
+    pendingBoutIsAllyFeed: false,
+    defenderSeat: defIdx,
+    allySeat: null,
+  };
+}
+
+export function isBaiChuSeatActingNow(
+  bc: BaiChuClientState | null,
+  seatIdx: number,
+  seatCardCounts?: number[]
+): boolean {
+  if (!bc || bc.finishReveal) return false;
+  if (bc.phase === 'draw-order') return bc.drawTurnSeatIndex === seatIdx;
+  if (bc.phase === 'choose-direction') return bc.leaderSeatIndex === seatIdx;
+  if (bc.phase === 'teammate-decision') return bc.teammateDecisionSeatIndex === seatIdx;
+  const snap = computeBaiChuCombatSnapshot(bc, seatCardCounts);
+  return snap ? snap.actingSeats.includes(seatIdx) : false;
+}
+
+export function getBaiChuSeatCombatRole(
+  bc: BaiChuClientState | null,
+  seatIdx: number,
+  seatCardCounts?: number[]
+): SeatCombatRole {
+  const snap = computeBaiChuCombatSnapshot(bc, seatCardCounts);
+  if (!snap) return null;
+
+  if (snap.kind === 'taking') {
+    if (snap.defenderSeat === seatIdx) return 'taking';
+    if (snap.pendingPileSenders.includes(seatIdx)) return 'pile-sender';
+    if (snap.donePileSenders.includes(seatIdx)) return 'pile-done';
     return null;
   }
-  if (bc.defenderSeatIndex === seatIdx) return 'defender';
-  const isAllyApproved =
-    bc.allyFeedSeatIndex !== undefined &&
-    bc.allyFeedSeatIndex !== null &&
-    bc.allyFeedStage === 'approved';
-  if (isAllyApproved) {
-    if (bc.allyFeedSeatIndex === seatIdx) return 'ally-feed';
+
+  if (snap.kind === 'undefended') {
+    if (snap.defenderSeat === seatIdx) return 'defender-turn';
+    if (snap.pendingBoutAttacker === seatIdx) {
+      return snap.pendingBoutIsAllyFeed ? 'ally-feed' : 'attacker-wait';
+    }
     return null;
   }
-  const activeAtt = bc.activeAttackerSeatIndex ?? bc.attackerSeatIndex;
-  if (activeAtt === seatIdx) return 'attacker';
-  if (
-    !bc.isOneVsOne &&
-    bc.finishOrder.length === 0 &&
-    bc.attackerSeatIndex !== null &&
-    seatIdx === (bc.attackerSeatIndex + 2) % 4
-  ) {
-    return 'co-attacker';
+
+  if (snap.kind === 'ally-can-ask') {
+    if (snap.allySeat === seatIdx) return 'ally-asking';
+    if (snap.defenderSeat === seatIdx) return 'defender-wait';
+    return null;
   }
+
+  if (snap.kind === 'ally-asking') {
+    if (snap.defenderSeat === seatIdx) return 'defender-asking';
+    if (snap.allySeat === seatIdx) return 'ally-asking';
+    return null;
+  }
+
+  if (snap.kind === 'ally-approved') {
+    if (snap.allySeat === seatIdx) return 'ally-feed';
+    if (snap.defenderSeat === seatIdx) return 'defender-wait';
+    return null;
+  }
+
+  // Opening & follow-up
+  if (snap.pendingAttackers.includes(seatIdx)) return 'attacker';
+  if (snap.doneAttackers.includes(seatIdx)) return 'attacker-done';
+  if (snap.defenderSeat === seatIdx) return 'defender-wait';
   return null;
 }
 
 interface BaiChuAttackFxOverlayProps {
   baiChu: BaiChuClientState | null;
   viewerSeatIndex: number;
+  seatCardCounts?: number[];
   seatNames?: (string | null)[];
 }
 
 type TableSlot = 'bottom' | 'right' | 'top' | 'left';
-type CombatTone = 'attack' | 'ally' | 'taking';
 
 interface StrikeBurst {
   id: number;
@@ -143,26 +369,23 @@ function buildArcGeometry(
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const len = Math.max(1, Math.hypot(dx, dy));
-    // Curve cleanly around the center cards rather than running behind them
+    // Curve cleanly around center cards rather than crossing through them
     const offset = Math.min(w, h) * 0.25;
     cx += (-dy / len) * offset;
     cy += (dx / len) * offset;
   } else {
-    // Pull gently toward table center to frame the center arena
+    // Pull gently toward table center to frame the arena cleanly
     const centerX = w * 0.5;
     const centerY = h * 0.52;
     cx = midLinearX + (centerX - midLinearX) * 0.42;
     cy = midLinearY + (centerY - midLinearY) * 0.42;
   }
 
-  // Tangent at t = 1 points along (p2 - control)
   const angleRad = Math.atan2(p2.y - cy, p2.x - cx);
   const angleDeg = (angleRad * 180) / Math.PI;
-  // Pull arrowhead back slightly so its tip touches the defender aura cleanly
   const tipX = p2.x - Math.cos(angleRad) * 10;
   const tipY = p2.y - Math.sin(angleRad) * 10;
 
-  // Quadratic midpoint at t = 0.5
   const midX = 0.25 * p1.x + 0.5 * cx + 0.25 * p2.x;
   const midY = 0.25 * p1.y + 0.5 * cy + 0.25 * p2.y;
 
@@ -185,6 +408,7 @@ function buildArcGeometry(
 export function BaiChuAttackFxOverlay({
   baiChu,
   viewerSeatIndex,
+  seatCardCounts,
 }: BaiChuAttackFxOverlayProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -216,36 +440,14 @@ export function BaiChuAttackFxOverlay({
     return () => ro.disconnect();
   }, []);
 
-  const isCombatPhase =
-    baiChu !== null &&
-    (baiChu.phase === 'playing' || baiChu.phase === 'taking') &&
-    !baiChu.finishReveal;
-
-  const isAllyApproved =
-    baiChu !== null &&
-    baiChu.phase === 'playing' &&
-    baiChu.allyFeedSeatIndex !== undefined &&
-    baiChu.allyFeedSeatIndex !== null &&
-    baiChu.allyFeedStage === 'approved';
-
-  const activeFromSeat = !isCombatPhase || !baiChu
-    ? null
-    : isAllyApproved
-      ? baiChu.allyFeedSeatIndex ?? null
-      : baiChu.activeAttackerSeatIndex ?? baiChu.attackerSeatIndex;
-
-  const activeToSeat = !isCombatPhase || !baiChu ? null : baiChu.defenderSeatIndex;
-
-  const activeTone: CombatTone = !baiChu
-    ? 'attack'
-    : baiChu.phase === 'taking'
-      ? 'taking'
-      : isAllyApproved
-        ? 'ally'
-        : 'attack';
+  const snapshot = computeBaiChuCombatSnapshot(baiChu, seatCardCounts);
+  const beams = snapshot?.beams ?? [];
+  const routeSignature = snapshot
+    ? `${snapshot.kind}:${beams.map((b) => `${b.fromSeat}->${b.toSeat}:${b.tone}`).join(',')}`
+    : '';
 
   useEffect(() => {
-    if (!baiChu || !isCombatPhase) {
+    if (!baiChu || !snapshot) {
       prevBoutsLenRef.current = 0;
       prevPileLenRef.current = 0;
       prevRouteRef.current = '';
@@ -273,7 +475,6 @@ export function BaiChuAttackFxOverlay({
 
     const boutsLen = baiChu.bouts.length;
     const pileLen = baiChu.pileOnCards.length;
-    const routeKey = `${activeFromSeat ?? -1}->${activeToSeat ?? -1}:${activeTone}`;
 
     if (boutsLen > prevBoutsLenRef.current && baiChu.defenderSeatIndex !== null) {
       const added = boutsLen - prevBoutsLenRef.current;
@@ -289,19 +490,15 @@ export function BaiChuAttackFxOverlay({
       const added = pileLen - prevPileLenRef.current;
       const lastPile = baiChu.pileOnCards[pileLen - 1];
       triggerBurst(lastPile.fromSeatIndex, baiChu.defenderSeatIndex, 'taking', added, 800);
-    } else if (
-      routeKey !== prevRouteRef.current &&
-      activeFromSeat !== null &&
-      activeToSeat !== null &&
-      activeFromSeat !== activeToSeat
-    ) {
-      triggerBurst(activeFromSeat, activeToSeat, activeTone, 0, 680);
+    } else if (routeSignature !== prevRouteRef.current && beams.length > 0) {
+      const leadBeam = beams[0];
+      triggerBurst(leadBeam.fromSeat, leadBeam.toSeat, leadBeam.tone, 0, 620);
     }
 
     prevBoutsLenRef.current = boutsLen;
     prevPileLenRef.current = pileLen;
-    prevRouteRef.current = routeKey;
-  }, [baiChu, isCombatPhase, activeFromSeat, activeToSeat, activeTone, reduceMotion]);
+    prevRouteRef.current = routeSignature;
+  }, [baiChu, snapshot, routeSignature, beams, reduceMotion]);
 
   useEffect(() => {
     return () => {
@@ -311,21 +508,9 @@ export function BaiChuAttackFxOverlay({
     };
   }, []);
 
-  if (!baiChu || !isCombatPhase || size.w < 40 || size.h < 40) {
+  if (!baiChu || !snapshot || size.w < 40 || size.h < 40) {
     return <div ref={containerRef} className="pointer-events-none absolute inset-0 z-[15]" />;
   }
-
-  const hasValidRoute =
-    activeFromSeat !== null && activeToSeat !== null && activeFromSeat !== activeToSeat;
-  const activeGeo = hasValidRoute
-    ? buildArcGeometry(
-        seatToSlot(activeFromSeat!, viewerSeatIndex),
-        seatToSlot(activeToSeat!, viewerSeatIndex),
-        size.w,
-        size.h
-      )
-    : null;
-  const activePalette = TONE_PALETTE[activeTone];
 
   const burstGeo =
     burst && burst.fromSeat !== burst.toSeat
@@ -336,8 +521,7 @@ export function BaiChuAttackFxOverlay({
           size.h
         )
       : null;
-  const burstPalette = burst ? TONE_PALETTE[burst.tone] : activePalette;
-
+  const burstPalette = burst ? TONE_PALETTE[burst.tone] : TONE_PALETTE.attack;
   const isCompact = size.h < 440;
 
   return (
@@ -362,49 +546,76 @@ export function BaiChuAttackFxOverlay({
           </filter>
         </defs>
 
-        {/* Continuous Subtle Targeting Beam */}
-        {activeGeo && (
-          <g opacity={0.82}>
-            {/* Ambient base glow */}
-            <path
-              d={activeGeo.d}
-              fill="none"
-              stroke={activePalette.glow}
-              strokeWidth={isCompact ? 4 : 5}
-              strokeLinecap="round"
-              opacity={0.32}
-            />
-            {/* Animated flowing dashed energy line */}
-            <path
-              d={activeGeo.d}
-              fill="none"
-              stroke={activePalette.stroke}
-              strokeWidth={isCompact ? 2.2 : 2.75}
-              strokeLinecap="round"
-              strokeDasharray="10 8"
-              className="attack-beam-flow"
-              opacity={0.88}
-            />
-            {/* Attacker origin dot */}
-            <circle
-              cx={activeGeo.x1}
-              cy={activeGeo.y1}
-              r={isCompact ? 3.5 : 4.5}
-              fill={activePalette.stroke}
-              opacity={0.85}
-            />
-            {/* Crisp directional spearhead at Defender */}
-            <g
-              transform={`translate(${activeGeo.tipX.toFixed(1)}, ${activeGeo.tipY.toFixed(1)}) rotate(${activeGeo.angleDeg.toFixed(1)})`}
-            >
-              <polygon
-                points={isCompact ? '6,0 -6,-4.5 -3.5,0 -6,4.5' : '8,0 -7,-5.5 -4,0 -7,5.5'}
-                fill={activePalette.stroke}
-                filter={`url(#glow-${uid})`}
+        {/* Live Targeting Beams for every currently active sender / attacker */}
+        {beams.map((beam) => {
+          const geo = buildArcGeometry(
+            seatToSlot(beam.fromSeat, viewerSeatIndex),
+            seatToSlot(beam.toSeat, viewerSeatIndex),
+            size.w,
+            size.h
+          );
+          const palette = TONE_PALETTE[beam.tone];
+          // Slightly soften beam when waiting on defender so defender halo stands out most
+          const beamOpacity = snapshot.kind === 'undefended' ? 0.68 : 0.9;
+          return (
+            <g key={`${beam.fromSeat}-${beam.toSeat}-${beam.tone}`} opacity={beamOpacity}>
+              <path
+                d={geo.d}
+                fill="none"
+                stroke={palette.glow}
+                strokeWidth={isCompact ? 4 : 5}
+                strokeLinecap="round"
+                opacity={0.32}
               />
+              <path
+                d={geo.d}
+                fill="none"
+                stroke={palette.stroke}
+                strokeWidth={isCompact ? 2.2 : 2.75}
+                strokeLinecap="round"
+                strokeDasharray="10 8"
+                className="attack-beam-flow"
+                opacity={0.9}
+              />
+              <circle
+                cx={geo.x1}
+                cy={geo.y1}
+                r={isCompact ? 3.5 : 4.5}
+                fill={palette.stroke}
+                opacity={0.9}
+              />
+              <g
+                transform={`translate(${geo.tipX.toFixed(1)}, ${geo.tipY.toFixed(1)}) rotate(${geo.angleDeg.toFixed(1)})`}
+              >
+                <polygon
+                  points={isCompact ? '6,0 -6,-4.5 -3.5,0 -6,4.5' : '8,0 -7,-5.5 -4,0 -7,5.5'}
+                  fill={palette.stroke}
+                  filter={`url(#glow-${uid})`}
+                />
+              </g>
             </g>
-          </g>
-        )}
+          );
+        })}
+
+        {/* Defender strong pulsing ring when waiting on defender */}
+        {snapshot.kind === 'undefended' && snapshot.defenderSeat !== null && (() => {
+          const anchor = getSlotAnchor(
+            seatToSlot(snapshot.defenderSeat, viewerSeatIndex),
+            size.w,
+            size.h
+          );
+          return (
+            <circle
+              cx={anchor.x}
+              cy={anchor.y}
+              r={isCompact ? 13 : 17}
+              fill="none"
+              stroke="#fb7185"
+              strokeWidth={2}
+              opacity={0.75}
+            />
+          );
+        })()}
 
         {/* High-energy Impact Strike Animation on Attack / Pile-on */}
         <AnimatePresence>
@@ -427,7 +638,6 @@ export function BaiChuAttackFxOverlay({
                 animate={{ pathLength: 1, opacity: [0.95, 1, 0] }}
                 transition={{ duration: 0.55, ease: 'easeOut' }}
               />
-              {/* Defender impact shockwave ring */}
               <motion.circle
                 cx={burstGeo.tipX}
                 cy={burstGeo.tipY}
@@ -443,7 +653,7 @@ export function BaiChuAttackFxOverlay({
         </AnimatePresence>
       </svg>
 
-      {/* Midpoint Surge Badge when attacking cards */}
+      {/* Midpoint Surge Badge when attacking or piling cards */}
       <AnimatePresence>
         {burst && burstGeo && burst.cardCount > 0 && !reduceMotion && (
           <motion.div

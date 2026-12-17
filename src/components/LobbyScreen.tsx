@@ -14,6 +14,7 @@ import {
   Target,
   Trophy,
   Users,
+  Zap,
 } from 'lucide-react';
 import type { GameMode } from '../types/card';
 import {
@@ -322,6 +323,28 @@ export function LobbyScreen({
                   </span>
                   <span className="font-bold">
                     {matchSettings.allowSpectatorReveal ? 'Mở bài 4 nhà' : 'Úp bài kín (công bằng)'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMatchSettings((cur) => ({
+                      ...cur,
+                      fastTempo: cur.fastTempo === false,
+                    }))
+                  }
+                  className={`interactive-btn mt-1.5 flex w-full items-center justify-between rounded-xl border px-2.5 py-1.5 text-[10px] font-semibold ${
+                    matchSettings.fastTempo !== false
+                      ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-200'
+                      : 'border-white/10 bg-white/5 text-stone-300'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Zap className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>Nhịp đánh (Bài Chủ):</span>
+                  </span>
+                  <span className="font-bold">
+                    {matchSettings.fastTempo !== false ? 'Nhịp nhanh (Tự bỏ qua khi trống)' : 'Kín bài (Luôn hỏi)'}
                   </span>
                 </button>
               </div>

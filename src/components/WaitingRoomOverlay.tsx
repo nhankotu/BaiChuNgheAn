@@ -14,6 +14,7 @@ import {
   Target,
   UserCheck,
   Users,
+  Zap,
 } from 'lucide-react';
 import type { GameMode } from '../types/card';
 import {
@@ -254,6 +255,23 @@ export function WaitingRoomOverlay({
               }`}
             >
               {room.matchSettings?.allowSpectatorReveal ? 'Mở bài xem' : 'Úp bài xem'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onSetMatchSettings({
+                  fastTempo: room.matchSettings?.fastTempo === false,
+                })
+              }
+              title="Nhịp nhanh: tự bỏ qua hỏi xả bài nếu không có lá trùng cấp"
+              className={`interactive-btn flex min-h-[26px] items-center gap-0.5 rounded-lg border px-2 text-[9px] font-bold mland:min-h-[22px] ${
+                room.matchSettings?.fastTempo !== false
+                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                  : 'border-white/10 bg-white/5 text-stone-300'
+              }`}
+            >
+              <Zap className="h-2.5 w-2.5" />
+              <span>{room.matchSettings?.fastTempo !== false ? 'Nhịp nhanh' : 'Kín bài'}</span>
             </button>
           </div>
         )}

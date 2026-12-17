@@ -26,9 +26,9 @@ export function isBaiChuFourPlayerTeamPhase(
 
 /**
  * Returns the ordered list of active seats eligible to attack in the current bout.
- * In 4-player team phase, only the attacking team (primary attacker + teammate) may co-attack;
- * defender's teammate can only join via ally-feed.
- * In 3-player independent ring, any active non-defender seat (e.g., B and D attacking C) may co-attack.
+ * In 4-player team phase, the attacking team (primary attacker + teammate) may co-attack
+ * (after opening wave).
+ * In 3-player or 2-player / 1v1 ring, ONLY the ring attacker attacks 1v1 (strict rotation).
  */
 export function getBaiChuActiveAttackers(params: {
   isOneVsOne: boolean;
@@ -36,7 +36,7 @@ export function getBaiChuActiveAttackers(params: {
   finishOrder: number[];
   attackerSeatIndex: number | null;
   defenderSeatIndex: number | null;
-  direction: 1 | -1 | null;
+  direction?: 1 | -1 | null;
   getCardCount: (seatIndex: number) => number;
 }): number[] {
   const {
@@ -45,7 +45,6 @@ export function getBaiChuActiveAttackers(params: {
     finishOrder,
     attackerSeatIndex,
     defenderSeatIndex,
-    direction,
     getCardCount,
   } = params;
   if (attackerSeatIndex === null || defenderSeatIndex === null) return [];
@@ -71,25 +70,7 @@ export function getBaiChuActiveAttackers(params: {
     return res;
   }
 
-  const dir = direction ?? 1;
-  const candidates = isOneVsOne
-    ? [attackerSeatIndex]
-    : [
-        attackerSeatIndex,
-        getTeammateSeat(attackerSeatIndex),
-        (attackerSeatIndex + dir + 4) % 4,
-        (attackerSeatIndex - dir + 4) % 4,
-      ];
-
-  const seen = new Set<number>();
-  const res: number[] = [];
-  for (const idx of candidates) {
-    if (!seen.has(idx) && isEligible(idx)) {
-      seen.add(idx);
-      res.push(idx);
-    }
-  }
-  return res;
+  return isEligible(attackerSeatIndex) ? [attackerSeatIndex] : [];
 }
 
 export function getSuitLabelVi(suit: Suit): string {
@@ -471,4 +452,75 @@ export function pickBotBaiChuPileOnWave(
     }
   }
   return chosen;
+}
+
+/**
+ * Returns IDs of cards in `hand` that can currently be highlighted as playable/legal
+ * during Bai Chu combat, or `null` when the full hand should remain un-dimmed
+ * (e.g., opening wave with 0 bouts, or not currently acting).
+ */
+export function getPlayableBaiChuCardIds(params: {
+  hand: Card[];
+  trumpSuit: Suit | null;
+  bouts: BaiChuBout[];
+  pileOnCards: { card: Card }[];
+  isAttacking: boolean;
+  isDefending: boolean;
+  isTakingSender: boolean;
+  defenderCardCount: number;
+  targetBoutId?: string | null;
+  pairedBoutIds?: Set<string>;
+  pairedCardIds?: Set<string>;
+}): Set<string> | null {
+  const {
+    hand,
+    trumpSuit,
+    bouts,
+    pileOnCards,
+    isAttacking,
+    isDefending,
+    isTakingSender,
+    defenderCardCount,
+    targetBoutId = null,
+    pairedBoutIds,
+    pairedCardIds,
+  } = params;
+
+  if (isDefending && trumpSuit) {
+    const undefended = bouts.filter((b) => !b.defense);
+    if (undefended.length === 0) return null;
+    const unpaired = pairedBoutIds
+      ? undefended.filter((b) => !pairedBoutIds.has(b.id))
+      : undefended;
+    const targetBout =
+      targetBoutId && unpaired.some((b) => b.id === targetBoutId)
+        ? unpaired.find((b) => b.id === targetBoutId)
+        : undefined;
+    const checkBouts = targetBout ? [targetBout] : unpaired;
+
+    const legal = new Set<string>();
+    if (pairedCardIds) {
+      for (const id of pairedCardIds) legal.add(id);
+    }
+    for (const card of hand) {
+      if (checkBouts.some((b) => canDefendBaiChu(b.attack, card, trumpSuit))) {
+        legal.add(card.id);
+      }
+    }
+    return legal;
+  }
+
+  if (isTakingSender) {
+    const ranks = getTableRankSet(bouts, pileOnCards);
+    return new Set(hand.filter((c) => ranks.has(c.rank)).map((c) => c.id));
+  }
+
+  if (isAttacking) {
+    if (bouts.length === 0) return null;
+    if (defenderCardCount <= 0) return new Set();
+    const ranks = getTableRankSet(bouts, pileOnCards);
+    return new Set(hand.filter((c) => ranks.has(c.rank)).map((c) => c.id));
+  }
+
+  return null;
 }
