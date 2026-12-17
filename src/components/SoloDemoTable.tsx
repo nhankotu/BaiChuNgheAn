@@ -1491,43 +1491,43 @@ export function SoloDemoTable({
                   </div>
                 </>
               )}
-              <div className="absolute right-2.5 top-2.5 z-20 flex flex-col items-end gap-1.5 sm:right-3.5 sm:top-3 mland:right-2.5 mland:top-10">
-                <div className="flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md mland:text-[9px]">
-                  {(['2v2', '1v1'] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => {
-                        setSoloBaiChuVariant(v);
-                        setSelectedIds(new Set());
-                        setSelectedBoutId(null);
-                        setCustomOrderIds(null);
-                        setRoundKey((k) => k + 1);
-                        setDealing(true);
-                        for (let i = 0; i < 8; i++) {
-                          const dt = window.setTimeout(() => cardSfx.playDealTick(i), i * 215);
-                          timersRef.current.push(dt);
-                        }
-                        timersRef.current.push(window.setTimeout(() => setDealing(false), 2450));
-                      }}
-                      className={`rounded-full px-2 py-0.5 font-extrabold transition ${
-                        soloBaiChuVariant === v
-                          ? 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
-                          : 'text-stone-300 hover:text-white'
-                      }`}
-                    >
-                      {v === '2v2' ? '2 vs 2' : '1 vs 1'}
-                    </button>
-                  ))}
-                </div>
-                <div className="pointer-events-none">
-                  <BaiChuNocCorner
-                    baiChu={bc}
-                    nocCount={bcState?.nocDeck.length ?? 0}
-                    fourColor={fourColor}
-                    minimalHud={minimalHud}
-                  />
-                </div>
+              {/* Top-Left Quadrant Center: Bai Chu Nọc Stack & Trump */}
+              <div className="pointer-events-none absolute left-[25%] top-[28%] z-10 -translate-x-1/2 -translate-y-1/2 short:top-[29%] mland:left-[28%] mland:top-[30%]">
+                <BaiChuNocCorner
+                  baiChu={bc}
+                  nocCount={bcState?.nocDeck.length ?? 0}
+                  fourColor={fourColor}
+                  minimalHud={minimalHud}
+                />
+              </div>
+
+              <div className="absolute right-2.5 top-2.5 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md sm:right-3.5 sm:top-3 mland:right-2.5 mland:top-10 mland:text-[9px]">
+                {(['2v2', '1v1'] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => {
+                      setSoloBaiChuVariant(v);
+                      setSelectedIds(new Set());
+                      setSelectedBoutId(null);
+                      setCustomOrderIds(null);
+                      setRoundKey((k) => k + 1);
+                      setDealing(true);
+                      for (let i = 0; i < 8; i++) {
+                        const dt = window.setTimeout(() => cardSfx.playDealTick(i), i * 215);
+                        timersRef.current.push(dt);
+                      }
+                      timersRef.current.push(window.setTimeout(() => setDealing(false), 2450));
+                    }}
+                    className={`rounded-full px-2 py-0.5 font-extrabold transition ${
+                      soloBaiChuVariant === v
+                        ? 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
+                        : 'text-stone-300 hover:text-white'
+                    }`}
+                  >
+                    {v === '2v2' ? '2 vs 2' : '1 vs 1'}
+                  </button>
+                ))}
               </div>
             </>
           )}

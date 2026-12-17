@@ -66,7 +66,7 @@ export function BaiChuNocCorner({
   return (
     <div
       data-testid="baichu-noc-corner"
-      className="flex flex-col items-end"
+      className="flex flex-col items-center"
       title={`Chất Chủ: ${getSuitLabelVi(baiChu.trumpSuit)} · Còn ${nocCount} lá Nọc`}
     >
       <div className="relative flex items-center pl-3 sm:pl-4 mland:pl-2.5">
@@ -83,7 +83,7 @@ export function BaiChuNocCorner({
               fourColor={fourColor}
               isPower
               showHeoLabel={false}
-              size="xs"
+              size="sm"
               elevation="table"
             />
           </motion.div>
@@ -105,13 +105,13 @@ export function BaiChuNocCorner({
               initial={{ scale: 1.09, y: -4 }}
               animate={{ scale: 1, y: 0 }}
               transition={{ duration: 0.45, ease: 'easeOut' }}
-              className="relative h-[46px] w-[32px] overflow-hidden rounded-[6px] border border-amber-300/60 shadow-2xl sm:h-[64px] sm:w-[46px] sm:rounded-[7px] md:h-[74px] md:w-[52px] short:h-[56px] short:w-[40px] mland:h-[36px] mland:w-[26px] mland:rounded-[4px]"
+              className="relative h-[46px] w-[32px] overflow-hidden rounded-[6px] border border-amber-300/60 shadow-2xl sm:h-[74px] sm:w-[52px] sm:rounded-[8px] md:h-[86px] md:w-[62px] short:h-[62px] short:w-[44px] mland:h-[36px] mland:w-[26px] mland:rounded-[4px]"
             >
               <CardBackPattern />
             </motion.div>
           </div>
         ) : (
-          <div className="relative z-10 flex h-[46px] w-[32px] items-center justify-center rounded-[6px] border border-dashed border-white/25 bg-black/25 text-[9px] text-white/50 sm:h-[64px] sm:w-[46px] sm:rounded-[7px] md:h-[74px] md:w-[52px] short:h-[56px] short:w-[40px] mland:h-[36px] mland:w-[26px]">
+          <div className="relative z-10 flex h-[46px] w-[32px] items-center justify-center rounded-[6px] border border-dashed border-white/25 bg-black/25 text-[9px] text-white/50 sm:h-[74px] sm:w-[52px] sm:rounded-[8px] md:h-[86px] md:w-[62px] short:h-[62px] short:w-[44px] mland:h-[36px] mland:w-[26px]">
             {minimalHud ? '0' : 'Hết'}
           </div>
         )}

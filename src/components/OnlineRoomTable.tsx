@@ -1366,30 +1366,29 @@ export function OnlineRoomTable({
               </div>
             )}
 
-          {/* Top-Right Corner: Turn Timer + Bai Chu Nọc Stack & Trump */}
-          {((turnSecondsLeft !== null && room.phase === 'playing') ||
-            (room.phase === 'playing' && room.mode === 'baichu' && bc)) && (
-            <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 flex flex-col items-end gap-1.5 sm:right-3.5 sm:top-3 mland:right-2.5 mland:top-1.5">
-              {turnSecondsLeft !== null && room.phase === 'playing' && (
-                <div
-                  className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold shadow backdrop-blur-md mland:text-[10px] ${
-                    turnSecondsLeft <= 5
-                      ? 'animate-pulse border-rose-400/80 bg-rose-950/90 text-rose-200'
-                      : 'border-amber-300/50 bg-black/65 text-amber-200'
-                  }`}
-                >
-                  <Clock className="h-3 w-3" />
-                  <span>{turnSecondsLeft}s</span>
-                </div>
-              )}
-              {room.phase === 'playing' && room.mode === 'baichu' && bc && (
-                <BaiChuNocCorner
-                  baiChu={bc}
-                  nocCount={room.nocCount}
-                  fourColor={fourColor}
-                  minimalHud={minimalHud}
-                />
-              )}
+          {/* Top-Left Quadrant Center: Bai Chu Nọc Stack & Trump */}
+          {room.phase === 'playing' && room.mode === 'baichu' && bc && (
+            <div className="pointer-events-none absolute left-[25%] top-[28%] z-10 -translate-x-1/2 -translate-y-1/2 short:top-[29%] mland:left-[28%] mland:top-[30%]">
+              <BaiChuNocCorner
+                baiChu={bc}
+                nocCount={room.nocCount}
+                fourColor={fourColor}
+                minimalHud={minimalHud}
+              />
+            </div>
+          )}
+
+          {/* Optional Turn Countdown Pill (when host sets turn timer) */}
+          {turnSecondsLeft !== null && room.phase === 'playing' && (
+            <div
+              className={`pointer-events-none absolute right-2.5 top-2.5 z-20 flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold shadow backdrop-blur-md sm:right-3.5 sm:top-3 mland:right-2.5 mland:top-1.5 mland:text-[10px] ${
+                turnSecondsLeft <= 5
+                  ? 'animate-pulse border-rose-400/80 bg-rose-950/90 text-rose-200'
+                  : 'border-amber-300/50 bg-black/65 text-amber-200'
+              }`}
+            >
+              <Clock className="h-3 w-3" />
+              <span>{turnSecondsLeft}s</span>
             </div>
           )}
 
