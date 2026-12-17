@@ -180,7 +180,7 @@ export function GameRulesModal({ open, initialMode, onClose }: GameRulesModalPro
                       </div>
                       <ul className="mt-2 space-y-1.5 text-stone-200">
                         <li>• Đỡ xong toàn bộ đợt mà đối thủ thôi tấn: đồng đội của người đỡ có thể hỏi <strong>«Hỏi tấn đồng đội»</strong> (cùng cấp trên bàn). Nếu đồng ý, đánh xả để mở lại lượt đối thủ!</li>
-                        <li>• Khi bị <strong>Ôm bài</strong>, các nhà còn bài được gửi thêm lá cùng cấp trên bàn; kết thúc đợt cả bàn bốc Nọc bù về đủ 8 lá.</li>
+                        <li>• Khi bị <strong>Ôm bài</strong>, các nhà còn bài được gửi thêm lá cùng cấp trên bàn. Kết thúc mỗi đợt, cả bàn bốc Nọc bù đủ <strong>8 lá theo đúng vòng đánh</strong> bắt đầu từ người tấn (bỏ qua người ôm) — tới lượt ai bốc đủ số lá thiếu rồi mới đến người kế tiếp.</li>
                       </ul>
                     </div>
 

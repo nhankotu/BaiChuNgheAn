@@ -20,6 +20,7 @@ import {
   canPileOnBaiChuCards,
   compareDrawCards,
   getBaiChuActiveAttackers,
+  getBaiChuRefillOrder,
   getTableRankSet,
   getTeamId,
   getTeammateSeat,
@@ -135,6 +136,59 @@ function getSuitVi(suit: Suit): string {
     case 'hearts':
       return '♥ Cơ';
   }
+}
+
+function formatCardShort(card: Card): string {
+  const rankLabel =
+    card.rank === 15
+      ? '2'
+      : card.rank === 11
+        ? 'J'
+        : card.rank === 12
+          ? 'Q'
+          : card.rank === 13
+            ? 'K'
+            : card.rank === 14
+              ? 'A'
+              : String(card.rank);
+  const suitGlyph =
+    card.suit === 'spades'
+      ? '♠'
+      : card.suit === 'clubs'
+        ? '♣'
+        : card.suit === 'diamonds'
+          ? '♦'
+          : '♥';
+  return `${rankLabel}${suitGlyph}`;
+}
+
+function refillBaiChuRing(
+  room: BaiChuRoomContext,
+  order: number[]
+): { totalDrawn: number; maxDrawn: number; refillSeats: number[] } {
+  const bc = room.baiChu!;
+  let totalDrawn = 0;
+  let maxDrawn = 0;
+  const refillSeats: number[] = [];
+  const refillNotes: string[] = [];
+  for (const idx of order) {
+    const trumpBefore = bc.trumpCard;
+    const cnt = refillSeatToEight(room, idx);
+    if (cnt > 0) {
+      totalDrawn += cnt;
+      if (cnt > maxDrawn) maxDrawn = cnt;
+      refillSeats.push(idx);
+      const gotTrump = Boolean(trumpBefore && !bc.trumpCard);
+      const seatLabel = room.seats[idx]?.name ?? `Ghế ${idx + 1}`;
+      refillNotes.push(
+        `${seatLabel} (+${cnt}${gotTrump && trumpBefore ? ` · lá Chủ ${formatCardShort(trumpBefore)}` : ''})`
+      );
+    }
+  }
+  if (refillNotes.length > 0) {
+    room.addSystemChat(`Bốc bù theo vòng: ${refillNotes.join(' → ')}`);
+  }
+  return { totalDrawn, maxDrawn, refillSeats };
 }
 
 export function buildBaiChuClientView(
@@ -1084,29 +1138,17 @@ function resolveDefenseSuccess(room: BaiChuRoomContext) {
   bc.finishReveal = null;
   bc.pendingFinishRevealResume = null;
 
-  // Refill all active seats up to 8 (4p: attackers before defenders; 3p/1v1: ring order)
-  const dir = bc.direction!;
-  const order = isFourPlayerTeamPhase(room)
-    ? [
-        bc.attackerSeatIndex,
-        getTeammateSeat(bc.attackerSeatIndex),
-        bc.defenderSeatIndex,
-        getTeammateSeat(bc.defenderSeatIndex),
-      ]
-    : [0, 1, 2, 3]
-        .map((s) => (bc.attackerSeatIndex! + s * dir + 4) % 4)
-        .filter((idx) => bc.activeSeatIndices.includes(idx) && isSeatActive(room, idx));
-  let totalDrawn = 0;
-  let maxDrawn = 0;
-  const refillSeats: number[] = [];
-  for (const idx of order) {
-    const cnt = refillSeatToEight(room, idx);
-    if (cnt > 0) {
-      totalDrawn += cnt;
-      if (cnt > maxDrawn) maxDrawn = cnt;
-      refillSeats.push(idx);
-    }
-  }
+  // Refill all active seats up to 8 strictly in ring order starting from primary attacker
+  const order = getBaiChuRefillOrder({
+    isOneVsOne: bc.isOneVsOne,
+    activeSeatIndices: bc.activeSeatIndices,
+    finishOrder: bc.finishOrder,
+    attackerSeatIndex: bc.attackerSeatIndex,
+    defenderSeatIndex: bc.defenderSeatIndex,
+    direction: bc.direction,
+    took: false,
+  });
+  const { totalDrawn, maxDrawn, refillSeats } = refillBaiChuRing(room, order);
   bc.lastTakerSeatIndex = null;
   bc.lastRefillSeats = refillSeats;
   bc.botDelayUntil = maxDrawn > 0 ? Date.now() + Math.min(4400, 800 + maxDrawn * 580) : 0;
@@ -1187,23 +1229,17 @@ function resolveTakingFinish(room: BaiChuRoomContext) {
   bc.pendingFinishRevealResume = null;
   bc.takingEndsAt = null;
 
-  // Refill active non-takers up to 8
-  const defMate = getTeammateSeat(defIdx);
-  const dir = bc.direction!;
-  const refillOrder = isFourPlayerTeamPhase(room)
-    ? [bc.attackerSeatIndex, getTeammateSeat(bc.attackerSeatIndex), defMate]
-    : [0, 1, 2, 3]
-        .map((s) => (bc.attackerSeatIndex! + s * dir + 4) % 4)
-        .filter((idx) => idx !== defIdx && bc.activeSeatIndices.includes(idx) && isSeatActive(room, idx));
-  let maxDrawn = 0;
-  const refillSeats: number[] = [];
-  for (const idx of refillOrder) {
-    const cnt = refillSeatToEight(room, idx);
-    if (cnt > 0) {
-      if (cnt > maxDrawn) maxDrawn = cnt;
-      refillSeats.push(idx);
-    }
-  }
+  // Refill active non-takers up to 8 strictly in ring order starting from primary attacker
+  const refillOrder = getBaiChuRefillOrder({
+    isOneVsOne: bc.isOneVsOne,
+    activeSeatIndices: bc.activeSeatIndices,
+    finishOrder: bc.finishOrder,
+    attackerSeatIndex: bc.attackerSeatIndex,
+    defenderSeatIndex: defIdx,
+    direction: bc.direction,
+    took: true,
+  });
+  const { maxDrawn, refillSeats } = refillBaiChuRing(room, refillOrder);
   bc.lastTakerSeatIndex = defIdx;
   bc.lastRefillSeats = refillSeats;
   bc.botDelayUntil = maxDrawn > 0 ? Date.now() + Math.min(4400, 800 + maxDrawn * 580) : 0;

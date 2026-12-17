@@ -8,6 +8,7 @@ import {
   canPileOnBaiChuCards,
   compareDrawCards,
   getBaiChuActiveAttackers,
+  getBaiChuRefillOrder,
   getTableRankSet,
   getTeamId,
   getTeammateSeat,
@@ -301,9 +302,7 @@ export function useSoloBaiChu(
       let trumpCard = bc.trumpCard;
       const seats = cur.seats.map((s) => ({ ...s, cards: [...s.cards] }));
       const defIdx = bc.defenderSeatIndex;
-      const defMate = getTeammateSeat(defIdx);
       const attIdx = bc.attackerSeatIndex;
-      const coAtt = getTeammateSeat(attIdx);
 
       const nextDiscarded = [...cur.discardedCards];
       if (!took) {
@@ -321,26 +320,15 @@ export function useSoloBaiChu(
         seats[defIdx].cards = sortBaiChu([...seats[defIdx].cards, ...gained], bc.trumpSuit);
       }
 
-      const teamPhaseNow = isBaiChuFourPlayerTeamPhase(
-        bc.isOneVsOne,
-        bc.activeSeatIndices,
-        bc.finishOrder
-      );
-      const dir = bc.direction;
-      const ringAll = [0, 1, 2, 3]
-        .map((step) => (attIdx + step * dir + 4) % 4)
-        .filter((idx) => bc.activeSeatIndices.includes(idx) && !bc.finishOrder.includes(idx));
-      const refillOrder = bc.isOneVsOne
-        ? took
-          ? [attIdx]
-          : [attIdx, defIdx]
-        : teamPhaseNow
-          ? took
-            ? [attIdx, coAtt, defMate]
-            : [attIdx, coAtt, defIdx, defMate]
-          : took
-            ? ringAll.filter((idx) => idx !== defIdx)
-            : ringAll;
+      const refillOrder = getBaiChuRefillOrder({
+        isOneVsOne: bc.isOneVsOne,
+        activeSeatIndices: bc.activeSeatIndices,
+        finishOrder: bc.finishOrder,
+        attackerSeatIndex: attIdx,
+        defenderSeatIndex: defIdx,
+        direction: bc.direction,
+        took,
+      });
 
       let drawnTotal = 0;
       let maxDrawn = 0;

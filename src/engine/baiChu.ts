@@ -73,6 +73,46 @@ export function getBaiChuActiveAttackers(params: {
   return isEligible(attackerSeatIndex) ? [attackerSeatIndex] : [];
 }
 
+/**
+ * Returns the ordered active unfinished seats for end-of-round Nọc refill (up to 8 cards each):
+ * Walks strictly along the active table ring `direction` (+1 or -1) starting at `attackerSeatIndex`,
+ * skipping `defenderSeatIndex` when `took === true`.
+ * Each seat in order draws all cards it is missing up to 8 before moving to the next seat.
+ */
+export function getBaiChuRefillOrder(params: {
+  isOneVsOne: boolean;
+  activeSeatIndices: number[];
+  finishOrder: number[];
+  attackerSeatIndex: number;
+  defenderSeatIndex: number;
+  direction: 1 | -1;
+  took: boolean;
+}): number[] {
+  const {
+    isOneVsOne,
+    activeSeatIndices,
+    finishOrder,
+    attackerSeatIndex,
+    defenderSeatIndex,
+    direction,
+    took,
+  } = params;
+  const activeSet = new Set(activeSeatIndices);
+  const finishSet = new Set(finishOrder);
+  const isEligible = (idx: number) =>
+    activeSet.has(idx) && !finishSet.has(idx) && (!took || idx !== defenderSeatIndex);
+
+  if (isOneVsOne) {
+    return [attackerSeatIndex, defenderSeatIndex].filter(
+      (idx, i, arr) => arr.indexOf(idx) === i && isEligible(idx)
+    );
+  }
+
+  return [0, 1, 2, 3]
+    .map((step) => (attackerSeatIndex + step * direction + 4) % 4)
+    .filter(isEligible);
+}
+
 export function getSuitLabelVi(suit: Suit): string {
   switch (suit) {
     case 'spades':
