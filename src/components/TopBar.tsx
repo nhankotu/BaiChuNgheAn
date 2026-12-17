@@ -103,7 +103,7 @@ export function TopBar({
   const micActive = online ? online.voiceJoined && !online.micMuted : micEnabled;
 
   return (
-    <header className="relative z-30 flex w-full items-center justify-between gap-2 px-2.5 pt-2 sm:px-5 sm:pt-3 mland:pointer-events-none mland:absolute mland:left-0 mland:top-1.5 mland:px-2.5 mland:pt-0">
+    <header className="relative z-30 flex w-full items-center justify-between gap-2 px-2.5 pt-2 sm:px-5 sm:pt-3 short:pt-1 mland:pointer-events-none mland:absolute mland:left-0 mland:top-1.5 mland:px-2.5 mland:pt-0">
       {/* Left: Online Leave + Room Code OR Solo Brand */}
       {online ? (
         <div className="flex shrink-0 items-center gap-1.5 mland:pointer-events-auto">

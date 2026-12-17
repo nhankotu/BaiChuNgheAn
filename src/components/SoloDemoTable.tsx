@@ -1139,10 +1139,10 @@ export function SoloDemoTable({
           key={shakeSeq}
           animate={shakeSeq > 0 ? { x: [0, -4, 4, -2, 2, 0], y: [0, 3, -3, 1, 0] } : { x: 0, y: 0 }}
           transition={{ duration: 0.2 }}
-          className="relative mx-auto my-1.5 flex w-[calc(100%-12px)] max-w-[1160px] flex-1 flex-col justify-between overflow-hidden rounded-[28px] sm:my-2.5 sm:w-[calc(100%-28px)] sm:rounded-[48px] mland:my-1 mland:w-[calc(100%-12px)] mland:rounded-[30px] table-rail-rim felt-table"
+          className="relative mx-auto my-1.5 flex min-h-0 w-[calc(100%-12px)] max-w-[1160px] flex-1 flex-col justify-between overflow-hidden rounded-[28px] sm:my-2.5 sm:w-[calc(100%-28px)] sm:rounded-[48px] short:my-1 mland:my-1 mland:w-[calc(100%-12px)] mland:rounded-[30px] table-rail-rim felt-table"
         >
           <div className="felt-weave pointer-events-none absolute inset-0" />
-          <div className="table-inner-stitch pointer-events-none absolute inset-2.5 rounded-[20px] sm:inset-4 sm:rounded-[38px] mland:inset-1.5 mland:rounded-[24px]" />
+          <div className="table-inner-stitch pointer-events-none absolute inset-2.5 rounded-[20px] sm:inset-4 sm:rounded-[38px] short:inset-2 mland:inset-1.5 mland:rounded-[24px]" />
 
           {mode === 'baichu' && bc && (
             <>
@@ -1182,7 +1182,7 @@ export function SoloDemoTable({
             </>
           )}
 
-          <div className="relative z-10 flex w-full justify-center pt-2 sm:pt-3 mland:pt-1">
+          <div className="relative z-10 flex w-full shrink-0 justify-center pt-2 sm:pt-3 short:pt-0.5 mland:pt-0.5">
             <OpponentSeat
               seat={
                 mode === 'baichu'
@@ -1202,7 +1202,7 @@ export function SoloDemoTable({
             />
           </div>
 
-          <div className="relative z-10 flex flex-1 items-center justify-between px-1.5 sm:px-5">
+          <div className="relative z-10 flex min-h-0 flex-1 items-center justify-between px-1.5 sm:px-5">
             <div className="shrink-0">
               {!(mode === 'baichu' && bc?.isOneVsOne) && (
                 <OpponentSeat
@@ -1221,7 +1221,7 @@ export function SoloDemoTable({
               )}
             </div>
 
-            <div className="flex h-full min-w-0 flex-1 items-center justify-center px-1 sm:px-4">
+            <div className="flex h-full min-h-0 min-w-0 flex-1 items-center justify-center px-1 sm:px-4">
               {mode === 'baichu' && bcState ? (
                 <BaiChuCenter
                   baiChu={bcState.baiChu}
@@ -1322,7 +1322,7 @@ export function SoloDemoTable({
             onSkip={skipReveal}
           />
 
-          <div className="relative z-20 flex flex-col items-center pb-1.5 sm:pb-3 mland:pb-0.5">
+          <div className="relative z-20 flex shrink-0 flex-col items-center pb-1.5 sm:pb-3 short:pb-1 mland:pb-0.5">
             {activeBottomCards.length > 0 && (
               <PlayerHand
                 cards={visibleBottomCards}
@@ -1349,7 +1349,7 @@ export function SoloDemoTable({
           </div>
         </motion.main>
 
-        <footer className="relative z-30 mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 sm:px-5 sm:pb-3 mland:px-3 mland:pb-1 mland:pt-0">
+        <footer className="relative z-30 mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 sm:px-5 sm:pb-3 short:pb-1.5 short:pt-0 mland:px-3 mland:pb-1 mland:pt-0">
           <div className="flex items-center gap-1.5">
             <button
               type="button"

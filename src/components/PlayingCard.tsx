@@ -25,17 +25,17 @@ interface PlayingCardProps {
 }
 
 const SIZE_CLASSES: Record<CardSize, string> = {
-  xs: 'w-9 sm:w-10 mland:w-[30px] rounded-[6px] mland:rounded-[4px]',
-  sm: 'w-12 sm:w-14 mland:w-[40px] rounded-[8px] mland:rounded-[6px]',
-  md: 'w-[54px] sm:w-[70px] md:w-[78px] mland:w-[46px] rounded-[8px] sm:rounded-[11px] mland:rounded-[7px]',
-  lg: 'w-[56px] sm:w-[80px] md:w-[92px] mland:w-[58px] rounded-[8px] sm:rounded-[12px] mland:rounded-[8px]',
+  xs: 'w-9 sm:w-10 short:w-8 mland:w-[30px] rounded-[6px] mland:rounded-[4px]',
+  sm: 'w-12 sm:w-14 short:w-[46px] mland:w-[38px] rounded-[8px] short:rounded-[7px] mland:rounded-[6px]',
+  md: 'w-[54px] sm:w-[70px] md:w-[78px] short:w-[60px] mland:w-[44px] rounded-[8px] sm:rounded-[11px] short:rounded-[9px] mland:rounded-[7px]',
+  lg: 'w-[56px] sm:w-[80px] md:w-[92px] short:w-[70px] mland:w-[54px] rounded-[8px] sm:rounded-[12px] short:rounded-[10px] mland:rounded-[8px]',
 };
 
 const CORNER_TEXT: Record<CardSize, string> = {
   xs: 'text-[10px] mland:text-[9px] leading-none',
   sm: 'text-[12px] mland:text-[10px] leading-none',
   md: 'text-[13px] sm:text-[16px] mland:text-[11px] leading-none',
-  lg: 'text-[13px] sm:text-[18px] md:text-[20px] mland:text-[13px] leading-none',
+  lg: 'text-[13px] sm:text-[18px] md:text-[20px] short:text-[16px] mland:text-[13px] leading-none',
 };
 
 function getSuitColor(suit: Suit, fourColor: boolean): string {

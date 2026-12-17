@@ -1018,10 +1018,10 @@ export function OnlineRoomTable({
           key={shakeSeq}
           animate={shakeSeq > 0 ? { x: [0, -4, 4, -2, 2, 0], y: [0, 3, -3, 1, 0] } : { x: 0, y: 0 }}
           transition={{ duration: 0.2 }}
-          className="relative mx-auto my-1.5 flex w-[calc(100%-12px)] max-w-[1160px] flex-1 flex-col justify-between overflow-hidden rounded-[28px] sm:my-2.5 sm:w-[calc(100%-28px)] sm:rounded-[48px] mland:my-1 mland:w-[calc(100%-12px)] mland:rounded-[30px] table-rail-rim felt-table"
+          className="relative mx-auto my-1.5 flex min-h-0 w-[calc(100%-12px)] max-w-[1160px] flex-1 flex-col justify-between overflow-hidden rounded-[28px] sm:my-2.5 sm:w-[calc(100%-28px)] sm:rounded-[48px] short:my-1 mland:my-1 mland:w-[calc(100%-12px)] mland:rounded-[30px] table-rail-rim felt-table"
         >
           <div className="felt-weave pointer-events-none absolute inset-0" />
-          <div className="table-inner-stitch pointer-events-none absolute inset-2.5 rounded-[20px] sm:inset-4 sm:rounded-[38px] mland:inset-1.5 mland:rounded-[24px]" />
+          <div className="table-inner-stitch pointer-events-none absolute inset-2.5 rounded-[20px] sm:inset-4 sm:rounded-[38px] short:inset-2 mland:inset-1.5 mland:rounded-[24px]" />
 
           {room.phase === 'playing' && room.mode === 'baichu' && bc && (
             <BaiChuAttackFxOverlay
@@ -1057,7 +1057,7 @@ export function OnlineRoomTable({
           )}
 
           {room.phase !== 'waiting' && (
-            <div className="pointer-events-none relative z-20 mx-auto mt-1 flex max-w-[92%] flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/25 bg-black/55 px-3 py-0.5 text-[10px] font-bold text-amber-100 backdrop-blur-md mland:mt-0.5 mland:py-0 mland:text-[9px]">
+            <div className="pointer-events-none relative z-20 mx-auto mt-1 flex max-w-[92%] shrink-0 flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/25 bg-black/55 px-3 py-0.5 text-[10px] font-bold text-amber-100 backdrop-blur-md short:mt-0.5 short:py-0 short:text-[9px] mland:mt-0.5 mland:py-0 mland:text-[9px]">
               <Trophy className="h-3 w-3 text-amber-300" />
               <span>Ván {Math.max(1, room.matchRoundNumber)}</span>
               <span className="text-stone-500">·</span>
@@ -1098,7 +1098,7 @@ export function OnlineRoomTable({
           )}
 
           {/* TOP SEAT */}
-          <div className="relative z-10 flex w-full justify-center pt-1.5 sm:pt-2.5 mland:pt-0.5">
+          <div className="relative z-10 flex w-full shrink-0 justify-center pt-1.5 sm:pt-2.5 short:pt-0.5 mland:pt-0.5">
             {(room.phase === 'waiting' || seatTop) && (
               <OpponentSeat
                 seat={toSeatDisplay(seatTop, getTeamBadge((myIdx + 2) % 4, 'ally'))}
@@ -1131,7 +1131,7 @@ export function OnlineRoomTable({
           </div>
 
           {/* MIDDLE BAND */}
-          <div className="relative z-10 flex flex-1 items-center justify-between px-1.5 sm:px-5">
+          <div className="relative z-10 flex min-h-0 flex-1 items-center justify-between px-1.5 sm:px-5">
             <div className="shrink-0">
               {(room.phase === 'waiting' || seatLeft) && (
                 <OpponentSeat
@@ -1164,7 +1164,7 @@ export function OnlineRoomTable({
               )}
             </div>
 
-            <div className="flex h-full min-w-0 flex-1 items-center justify-center px-1 sm:px-4">
+            <div className="flex h-full min-h-0 min-w-0 flex-1 items-center justify-center px-1 sm:px-4">
               {room.phase === 'waiting' ? (
                 <WaitingRoomOverlay
                   room={room}
@@ -1314,7 +1314,7 @@ export function OnlineRoomTable({
           />
 
           {/* BOTTOM HAND (Players) OR SEAT 0 SPECTATOR PREVIEW */}
-          <div className="relative z-20 flex flex-col items-center pb-1.5 sm:pb-3 mland:pb-0.5">
+          <div className="relative z-20 flex shrink-0 flex-col items-center pb-1.5 sm:pb-3 short:pb-1 mland:pb-0.5">
             {isSpectator && room.phase !== 'waiting' && seatBottom && (
               <div className="flex flex-col items-center gap-1 rounded-2xl border border-white/15 bg-black/45 px-3 py-2 backdrop-blur-md mland:py-1">
                 <div className="flex items-center gap-2 text-[11px] font-bold text-stone-200 mland:text-[10px]">
@@ -1409,7 +1409,7 @@ export function OnlineRoomTable({
         </motion.main>
 
         {/* BOTTOM ACTION DOCK */}
-        <footer className="relative z-30 mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 sm:px-5 sm:pb-3 mland:px-3 mland:pb-1 mland:pt-0">
+        <footer className="relative z-30 mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 sm:px-5 sm:pb-3 short:pb-1.5 short:pt-0 mland:px-3 mland:pb-1 mland:pt-0">
           {/* Local Player / Spectator Badge */}
           {(() => {
             const bottomRole =

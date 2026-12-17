@@ -189,13 +189,15 @@ export function PlayerHand({
   }, []);
 
   const isMobileLandscape = viewportSize.w > viewportSize.h && viewportSize.h <= 540;
+  const isShortViewport = !isMobileLandscape && viewportSize.h <= 700;
 
   const cardWidth = useMemo(() => {
-    if (isMobileLandscape) return 58;
+    if (isMobileLandscape) return 54;
+    if (isShortViewport) return viewportSize.w < 640 ? 56 : 70;
     if (viewportSize.w < 640) return 56;
     if (viewportSize.w < 768) return 80;
     return 92;
-  }, [isMobileLandscape, viewportSize.w]);
+  }, [isMobileLandscape, isShortViewport, viewportSize.w]);
 
   const findCardAtPoint = (clientX: number, clientY: number, checkY: boolean): string | null => {
     // Check from rightmost / front-most (top zIndex) to leftmost so overlapped cards hit accurately
@@ -228,17 +230,19 @@ export function PlayerHand({
 
   const effectiveCardWidth = useMemo(() => {
     if (handCardSize === 'sm') {
-      if (isMobileLandscape) return 40;
+      if (isMobileLandscape) return 38;
+      if (isShortViewport) return 46;
       return viewportSize.w < 640 ? 48 : 56;
     }
     if (handCardSize === 'md') {
-      if (isMobileLandscape) return 46;
+      if (isMobileLandscape) return 44;
+      if (isShortViewport) return 60;
       if (viewportSize.w < 640) return 54;
       if (viewportSize.w < 768) return 70;
       return 78;
     }
     return cardWidth;
-  }, [handCardSize, isMobileLandscape, viewportSize.w, cardWidth]);
+  }, [handCardSize, isMobileLandscape, isShortViewport, viewportSize.w, cardWidth]);
 
   const rowLayouts = useMemo(() => {
     if (!isMultiRow) return null;
@@ -387,7 +391,7 @@ export function PlayerHand({
         <motion.div
           initial={{ opacity: 0, y: 6, scale: 0.94 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          className={`mb-1.5 flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold tracking-wide shadow-lg backdrop-blur-md sm:text-xs mland:mb-0.5 mland:px-2.5 mland:py-0 mland:text-[10px] ${
+          className={`mb-1.5 flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold tracking-wide shadow-lg backdrop-blur-md sm:text-xs short:mb-0.5 short:py-0 short:text-[10px] mland:mb-0.5 mland:px-2.5 mland:py-0 mland:text-[10px] ${
             comboHint.valid === true
               ? 'border-emerald-400/65 bg-emerald-950/85 text-emerald-200'
               : comboHint.valid === false
@@ -414,9 +418,9 @@ export function PlayerHand({
         className={`hand-gesture-surface relative flex w-full max-w-[780px] items-end justify-center mland:max-w-[760px] ${
           isMultiRow
             ? rowCount === 3
-              ? 'h-[218px] sm:h-[238px] mland:h-[118px]'
-              : 'h-[188px] sm:h-[212px] mland:h-[106px]'
-            : 'h-[112px] sm:h-[144px] md:h-[160px] mland:h-[94px]'
+              ? 'h-[218px] sm:h-[238px] short:h-[172px] mland:h-[108px]'
+              : 'h-[188px] sm:h-[212px] short:h-[148px] mland:h-[98px]'
+            : 'h-[112px] sm:h-[144px] md:h-[160px] short:h-[114px] mland:h-[82px]'
         }`}
       >
         {cards.map((card, idx) => {

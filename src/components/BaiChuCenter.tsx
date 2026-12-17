@@ -195,7 +195,7 @@ export function BaiChuCenter({
           : `HẠNG #${finishReveal?.rank ?? 1}`;
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center">
+    <div className="relative flex h-full min-h-0 w-full items-center justify-center">
       {/* LEFT SIDE: NOC STACK + FACE-UP TRUMP CARD */}
       {baiChu.phase !== 'draw-order' && baiChu.phase !== 'inspect-hand' && baiChu.trumpSuit && (
         <div className="absolute left-0 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center sm:left-1">
@@ -455,7 +455,7 @@ export function BaiChuCenter({
 
       {/* PHASE 3 & 4: PLAYING & TAKING ARENA */}
       {(baiChu.phase === 'playing' || baiChu.phase === 'taking') && (
-        <div className="flex h-full w-full flex-col items-center justify-center pl-14 pr-2 sm:pl-20 sm:pr-6 mland:pl-14 mland:pr-2">
+        <div className="flex h-full min-h-0 w-full flex-col items-center justify-center pl-14 pr-2 sm:pl-20 sm:pr-6 mland:pl-14 mland:pr-2">
           {/* Status / Truthful Turn & Visual Combat Pill */}
           {finishReveal ? (
             <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-500/35 via-amber-400/25 to-amber-500/35 px-3.5 py-1 text-[10px] font-bold tracking-normal text-amber-100 shadow-[0_0_20px_rgba(251,191,36,0.45)] backdrop-blur-md sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
@@ -645,16 +645,16 @@ export function BaiChuCenter({
                   </div>
                 </div>
               ) : (
-                <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 mland:text-[9px]">
+                <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
                   Đang chờ {defSeatName} Đồng ý hoặc Từ chối lời hỏi tấn từ {allyFeedName}...
                 </div>
               )
             ) : baiChu.allyFeedStage === 'approved' ? (
-              <div className="mb-1 rounded-full border border-emerald-400/55 bg-emerald-950/85 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 mland:text-[9px]">
+              <div className="mb-1 rounded-full border border-emerald-400/55 bg-emerald-950/85 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
                 {defSeatName} đã đồng ý! {allyFeedName} chọn bài tấn đồng đội hoặc đổi ý bấm Kết thúc đợt
               </div>
             ) : (
-              <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 mland:text-[9px]">
+              <div className="mb-1 rounded-full border border-cyan-400/50 bg-cyan-950/85 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 short:mb-0.5 short:py-0 short:text-[9px] mland:hidden">
                 Đang chờ {allyFeedName} chọn «Hỏi tấn đồng đội» hoặc «Kết thúc đợt»...
               </div>
             ))}
@@ -683,7 +683,7 @@ export function BaiChuCenter({
                 : `Đang chờ ${attSeatName} ra bài mở đợt...`}
             </div>
           ) : (
-            <div className="flex max-h-[168px] max-w-[540px] flex-wrap items-center justify-center gap-x-2.5 gap-y-3.5 overflow-y-auto overflow-x-hidden px-2.5 pb-3.5 pt-2 sm:max-h-[250px] sm:gap-x-3.5 sm:gap-y-4 mland:max-h-[122px] mland:gap-x-2 mland:gap-y-3">
+            <div className="flex max-h-[168px] max-w-[540px] flex-wrap items-center justify-center gap-x-2.5 gap-y-3.5 overflow-y-auto overflow-x-hidden px-2.5 pb-3.5 pt-2 sm:max-h-[250px] sm:gap-x-3.5 sm:gap-y-4 short:max-h-[138px] short:gap-y-2 short:pb-2 short:pt-1 mland:max-h-[86px] mland:gap-x-2 mland:gap-y-2 mland:pb-1 mland:pt-0.5">
               {baiChu.bouts.map((bout) => {
                 const pairVisual = !bout.defense ? boutPairMap?.get(bout.id) ?? null : null;
                 const isTargeted =

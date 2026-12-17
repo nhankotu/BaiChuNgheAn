@@ -227,7 +227,7 @@ export function OpponentSeat({
     >
       {/* Avatar + Active Turn Ring + Voice Speaking Halo */}
       <div className="relative flex flex-col items-center">
-        <div className="relative flex h-11 w-11 items-center justify-center sm:h-13 sm:w-13 mland:h-8 mland:w-8">
+        <div className="relative flex h-11 w-11 items-center justify-center sm:h-13 sm:w-13 short:h-9 short:w-9 mland:h-8 mland:w-8">
           {showMicBadge && seat.isSpeaking && !seat.micMuted && (
             <span className="voice-halo pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-400/80" />
           )}
@@ -306,7 +306,7 @@ export function OpponentSeat({
           </svg>
 
           <div
-            className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs font-bold tracking-wide text-white shadow-lg transition-transform duration-200 sm:h-11 sm:w-11 sm:text-sm mland:h-7 mland:w-7 mland:text-[10px] ${
+            className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs font-bold tracking-wide text-white shadow-lg transition-transform duration-200 sm:h-11 sm:w-11 sm:text-sm short:h-8 short:w-8 short:text-xs mland:h-7 mland:w-7 mland:text-[10px] ${
               seat.botControlled
                 ? 'border-cyan-300 ring-2 ring-cyan-400/80 shadow-[0_0_16px_rgba(34,211,238,0.45)]'
                 : combatRole && COMBAT_ROLE_META[combatRole].acting
@@ -383,7 +383,7 @@ export function OpponentSeat({
         </div>
 
         {/* Name & Score Pill */}
-        <div className="mt-1 flex flex-col items-center rounded-lg border border-white/10 bg-black/45 px-2 py-0.5 backdrop-blur-md mland:mt-0.5 mland:px-1.5 mland:py-0">
+        <div className="mt-1 flex flex-col items-center rounded-lg border border-white/10 bg-black/45 px-2 py-0.5 backdrop-blur-md short:mt-0.5 short:py-0 mland:mt-0.5 mland:px-1.5 mland:py-0">
           <span className="max-w-[74px] truncate text-[10px] font-semibold text-stone-100 sm:max-w-[96px] sm:text-xs mland:max-w-[72px] mland:text-[9px]">
             {seat.name}
           </span>
@@ -396,32 +396,36 @@ export function OpponentSeat({
           </span>
         </div>
 
-        {seat.teamBadge && (
-          <span
-            className={`mt-0.5 rounded-full border px-1.5 py-[1px] text-[8px] font-extrabold uppercase tracking-wider sm:text-[9px] ${
-              seat.teamBadge.tone === 'ally'
-                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                : seat.teamBadge.tone === 'done'
-                  ? 'border-amber-300/70 bg-amber-400 text-stone-950'
-                  : 'border-rose-400/40 bg-rose-500/20 text-rose-200'
-            }`}
-          >
-            {seat.teamBadge.label}
-          </span>
-        )}
+        {(seat.teamBadge || (!isWaiting && combatRole)) && (
+          <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1">
+            {seat.teamBadge && (
+              <span
+                className={`rounded-full border px-1.5 py-[1px] text-[8px] font-extrabold uppercase tracking-wider sm:text-[9px] ${
+                  seat.teamBadge.tone === 'ally'
+                    ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                    : seat.teamBadge.tone === 'done'
+                      ? 'border-amber-300/70 bg-amber-400 text-stone-950'
+                      : 'border-rose-400/40 bg-rose-500/20 text-rose-200'
+                }`}
+              >
+                {seat.teamBadge.label}
+              </span>
+            )}
 
-        {/* Active Combat Role Pill */}
-        {!isWaiting && combatRole && (() => {
-          const meta = COMBAT_ROLE_META[combatRole];
-          return (
-            <span
-              className={`mt-0.5 flex items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 py-[1px] text-[9px] font-extrabold leading-none shadow-md mland:text-[8px] ${getCombatPillClass(meta)}`}
-            >
-              <CombatRoleIcon role={combatRole} className="h-2.5 w-2.5 shrink-0" />
-              <span>{meta.label}</span>
-            </span>
-          );
-        })()}
+            {/* Active Combat Role Pill */}
+            {!isWaiting && combatRole && (() => {
+              const meta = COMBAT_ROLE_META[combatRole];
+              return (
+                <span
+                  className={`flex items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 py-[1px] text-[9px] font-extrabold leading-none shadow-md mland:text-[8px] ${getCombatPillClass(meta)}`}
+                >
+                  <CombatRoleIcon role={combatRole} className="h-2.5 w-2.5 shrink-0" />
+                  <span>{meta.label}</span>
+                </span>
+              );
+            })()}
+          </div>
+        )}
 
         {/* Status Badges */}
         {seat.botControlled ? (
