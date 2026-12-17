@@ -72,6 +72,13 @@ import {
 import { BaiChuCenter } from './BaiChuCenter';
 import { DrawRevealOverlay } from './DrawRevealOverlay';
 import { FxCanvas } from './FxCanvas';
+import {
+  BaiChuAutoFinishBanner,
+  BaiChuTacticalDock,
+  readBaiChuAutoFinishPref,
+  writeBaiChuAutoFinishPref,
+} from './BaiChuTacticalControls';
+import { useBaiChuAutoFinish } from '../hooks/useBaiChuAutoFinish';
 import { MobileLandscapeGuard } from './MobileLandscapeGuard';
 import {
   COMBAT_ROLE_META,
@@ -129,6 +136,7 @@ export function OnlineRoomTable({
   const [visibleFx, setVisibleFx] = useState<FxBurst | null>(null);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [endedModalDismissed, setEndedModalDismissed] = useState(false);
+  const [autoFinishEmpty, setAutoFinishEmpty] = useState<boolean>(() => readBaiChuAutoFinishPref());
 
   useEffect(() => {
     if (room.phase !== 'ended') {
@@ -344,6 +352,28 @@ export function OnlineRoomTable({
         : [],
     [bc, room.seats]
   );
+  const undefendedCount = bc ? bc.bouts.filter((b) => !b.defense).length : 0;
+  const defenderCardCount =
+    bc && bc.defenderSeatIndex !== null ? room.seats[bc.defenderSeatIndex]?.cardCount ?? 0 : 0;
+  const attackSlotsLeft =
+    bc && bc.bouts.length > 0 ? Math.max(0, defenderCardCount - undefendedCount) : defenderCardCount;
+  const isSequentialAttackerTurn =
+    !isBcTeamPhase ||
+    bc?.teamCoAttackOpen !== false ||
+    !bc ||
+    bc.bouts.length === 0 ||
+    bcActiveAttackers.find((idx) => !bc.attackersDone.includes(idx)) === myIdx;
+  const canThrowSimultaneous =
+    !isSpectator &&
+    bc !== null &&
+    !bc.finishReveal &&
+    bc.phase === 'playing' &&
+    bc.allyFeedSeatIndex == null &&
+    bc.bouts.length > 0 &&
+    undefendedCount > 0 &&
+    Boolean(bc.teamCoAttackOpen) &&
+    attackSlotsLeft > 0 &&
+    bcActiveAttackers.includes(myIdx);
   const isBcAttackerTeam =
     !isSpectator &&
     bc !== null &&
@@ -356,12 +386,12 @@ export function OnlineRoomTable({
     bc.phase === 'playing' &&
     bc.allyFeedSeatIndex == null &&
     !bc.finishOrder.includes(myIdx) &&
-    !bc.bouts.some((b) => !b.defense) &&
-    (bc.bouts.length === 0
-      ? bc.attackerSeatIndex === myIdx
-      : bcActiveAttackers.includes(myIdx));
+    ((bc.bouts.length === 0 && bc.attackerSeatIndex === myIdx) ||
+      (bc.bouts.length > 0 &&
+        bcActiveAttackers.includes(myIdx) &&
+        ((undefendedCount === 0 && isSequentialAttackerTurn) || canThrowSimultaneous)));
   const isMyCoAttackDone = Boolean(
-    isMyActiveAttack && bc && bc.bouts.length > 0 && bc.attackersDone.includes(myIdx)
+    isMyActiveAttack && bc && bc.bouts.length > 0 && undefendedCount === 0 && bc.attackersDone.includes(myIdx)
   );
   const isMyAllyCanAsk =
     !isSpectator &&
@@ -371,7 +401,7 @@ export function OnlineRoomTable({
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === myIdx &&
     bc.allyFeedStage === 'can-ask' &&
-    !bc.bouts.some((b) => !b.defense);
+    undefendedCount === 0;
   const isMyAllyAsking =
     !isSpectator &&
     bc !== null &&
@@ -380,7 +410,7 @@ export function OnlineRoomTable({
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === myIdx &&
     bc.allyFeedStage === 'asking' &&
-    !bc.bouts.some((b) => !b.defense);
+    undefendedCount === 0;
   const isMyAllyApproved =
     !isSpectator &&
     bc !== null &&
@@ -389,9 +419,7 @@ export function OnlineRoomTable({
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === myIdx &&
     bc.allyFeedStage === 'approved' &&
-    !bc.bouts.some((b) => !b.defense);
-  const defenderCardCount =
-    bc && bc.defenderSeatIndex !== null ? room.seats[bc.defenderSeatIndex]?.cardCount ?? 0 : 0;
+    undefendedCount === 0;
   const isBcDefender =
     !isSpectator && bc !== null && !bc.finishReveal && bc.phase === 'playing' && bc.defenderSeatIndex === myIdx;
   const isBcTakingParticipant =
@@ -405,16 +433,80 @@ export function OnlineRoomTable({
     myCards.length > 0;
 
   const canAttackerAddMore = useMemo(() => {
-    if (!isMyActiveAttack || !bc || bc.bouts.length === 0 || defenderCardCount <= 0) return false;
+    if (!isMyActiveAttack || !bc || bc.bouts.length === 0 || attackSlotsLeft <= 0) return false;
     const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
     return myCards.some((c) => ranks.has(c.rank));
-  }, [isMyActiveAttack, bc, defenderCardCount, myCards]);
+  }, [isMyActiveAttack, bc, attackSlotsLeft, myCards]);
 
   const canMyAllyFeedMatch = useMemo(() => {
     if (!isMyAllyCanAsk || !bc || defenderCardCount <= 0) return false;
     const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
     return myCards.some((c) => ranks.has(c.rank));
   }, [isMyAllyCanAsk, bc, defenderCardCount, myCards]);
+
+  const canMyPileOnMatch = useMemo(() => {
+    if (!isBcTakingParticipant || !bc) return false;
+    const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+    return myCards.some((c) => ranks.has(c.rank));
+  }, [isBcTakingParticipant, bc, myCards]);
+
+  const autoFinishSpec = useMemo(() => {
+    if (isSpectator || room.phase !== 'playing' || room.mode !== 'baichu' || !bc || bc.finishReveal) {
+      return null;
+    }
+    if (
+      bc.phase === 'playing' &&
+      undefendedCount === 0 &&
+      isMyActiveAttack &&
+      bc.bouts.length > 0 &&
+      !isMyCoAttackDone &&
+      !canAttackerAddMore
+    ) {
+      return {
+        key: `atk:${room.roundKey}:${bc.bouts.length}:${bc.attackerSeatIndex}:${myIdx}`,
+        event: 'baichu:done-attack' as const,
+      };
+    }
+    if (bc.phase === 'playing' && undefendedCount === 0 && isMyAllyCanAsk && !canMyAllyFeedMatch) {
+      return {
+        key: `ally:${room.roundKey}:${bc.bouts.length}:${myIdx}`,
+        event: 'baichu:done-attack' as const,
+      };
+    }
+    if (bc.phase === 'taking' && isBcTakingParticipant && !canMyPileOnMatch) {
+      return {
+        key: `take:${room.roundKey}:${bc.bouts.length}:${bc.defenderSeatIndex}:${myIdx}`,
+        event: 'baichu:done-pile' as const,
+      };
+    }
+    return null;
+  }, [
+    isSpectator,
+    room.phase,
+    room.mode,
+    room.roundKey,
+    bc,
+    undefendedCount,
+    isMyActiveAttack,
+    isMyCoAttackDone,
+    canAttackerAddMore,
+    isMyAllyCanAsk,
+    canMyAllyFeedMatch,
+    isBcTakingParticipant,
+    canMyPileOnMatch,
+    myIdx,
+  ]);
+
+  const autoFinish = useBaiChuAutoFinish({
+    enabled: autoFinishEmpty,
+    phaseKey: autoFinishSpec?.key ?? null,
+    onTrigger: () => {
+      if (!autoFinishSpec) return;
+      socket.emit(autoFinishSpec.event, (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false && res.error) onNotify(res.error);
+      });
+    },
+  });
 
   const drawRevealEnabled =
     !isSpectator &&
@@ -569,7 +661,7 @@ export function OnlineRoomTable({
             selectedCards,
             bc.bouts,
             bc.pileOnCards,
-            defenderCardCount
+            attackSlotsLeft
           );
           return {
             text: check.valid
@@ -589,18 +681,25 @@ export function OnlineRoomTable({
         return {
           text:
             bc.bouts.length === 0
-              ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (nhấp đúp đánh nhanh, tối đa ${defenderCardCount} lá)`
+              ? `Mở đợt (tối đa ${attackSlotsLeft} lá)`
               : isMyCoAttackDone
-                ? 'Đã báo Xong lượt · Có thể chọn bài tấn lại hoặc đợi đồng đội xong'
-                : `Cả 2 đồng đội cùng tấn tự do: chọn hoặc nhấp đúp lá sáng để tấn (tối đa ${defenderCardCount} lá)`,
+                ? 'Đã xong lượt · Chờ đồng đội'
+                : canThrowSimultaneous
+                  ? `Ném bồi cùng lúc (còn ${attackSlotsLeft} chỗ)`
+                  : bc.teamCoAttackOpen === false
+                    ? `Theo thứ tự (tối đa ${attackSlotsLeft} lá)`
+                    : `Cùng tấn (tối đa ${attackSlotsLeft} lá)`,
           valid: null,
         };
       }
       if (isBcAttackerTeam) {
         if (bc.bouts.some((b) => !b.defense)) {
-          return { text: 'Đợi đối thủ đỡ xong hoặc bấm Ôm bài...', valid: null };
+          return { text: 'Đợi đối thủ đỡ hoặc ôm...', valid: null };
         }
-        return { text: 'Đợi lượt tấn mở đợt...', valid: null };
+        return {
+          text: bc.teamCoAttackOpen === false ? 'Theo thứ tự · Đợi đồng đội' : 'Đợi lượt tấn mở đợt...',
+          valid: null,
+        };
       }
       return { text: 'Đợi lượt tấn công / phòng thủ...', valid: null };
     }
@@ -644,7 +743,7 @@ export function OnlineRoomTable({
       text: res.isChop ? `${res.combo.label} · CHẶT ĐƯỢC!` : `${res.combo.label} · Hợp lệ`,
       valid: true,
     };
-  }, [room, bc, isMyActiveAttack, isMyCoAttackDone, isMyAllyCanAsk, canMyAllyFeedMatch, isMyAllyAsking, isMyAllyApproved, canAttackerAddMore, isBcDefender, isBcAttackerTeam, defenderCardCount, undefendedBouts, defensePairs.length, isMyTurn, myIdx, phomAnalysis, selectedCards]);
+  }, [room, bc, isMyActiveAttack, isMyCoAttackDone, isMyAllyCanAsk, canMyAllyFeedMatch, isMyAllyAsking, isMyAllyApproved, canAttackerAddMore, isBcDefender, isBcAttackerTeam, defenderCardCount, attackSlotsLeft, canThrowSimultaneous, undefendedBouts, defensePairs.length, isMyTurn, myIdx, phomAnalysis, selectedCards]);
 
   const baiChuPlayableIds = useMemo(() => {
     if (room.mode !== 'baichu' || !bc || bc.finishReveal || isSpectator) return null;
@@ -656,7 +755,7 @@ export function OnlineRoomTable({
       isAttacking: (isMyActiveAttack && !isMyCoAttackDone) || isMyAllyApproved,
       isDefending: isBcDefender,
       isTakingSender: isBcTakingParticipant,
-      defenderCardCount,
+      defenderCardCount: attackSlotsLeft,
       targetBoutId: activeTargetBout?.id ?? null,
       pairedBoutIds,
       pairedCardIds: new Set(defensePairs.map((p) => p.cardId)),
@@ -671,7 +770,7 @@ export function OnlineRoomTable({
     isMyAllyApproved,
     isBcDefender,
     isBcTakingParticipant,
-    defenderCardCount,
+    attackSlotsLeft,
     activeTargetBout?.id,
     pairedBoutIds,
     defensePairs,
@@ -708,7 +807,7 @@ export function OnlineRoomTable({
         return;
       }
       if (isMyActiveAttack || isMyAllyApproved) {
-        if (canAttackBaiChuCards([card], bc.bouts, bc.pileOnCards, defenderCardCount).valid) {
+        if (canAttackBaiChuCards([card], bc.bouts, bc.pileOnCards, attackSlotsLeft).valid) {
           emitAck('baichu:attack', { cardIds: [cardId] });
           setSelectedIds(new Set());
         }
@@ -745,7 +844,7 @@ export function OnlineRoomTable({
       }
       if (bc.phase !== 'playing') return false;
       if (isMyActiveAttack || isMyAllyApproved) {
-        return canAttackBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards, defenderCardCount).valid;
+        return canAttackBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards, attackSlotsLeft).valid;
       }
       return false;
     }
@@ -757,7 +856,7 @@ export function OnlineRoomTable({
     return room.mode === 'tlmn'
       ? canBeatTlmn(selectedCards, prev).valid
       : canBeatSam(selectedCards, prev).valid;
-  }, [isMyTurn, room, bc, isBcTakingParticipant, isBcDefender, isMyActiveAttack, isMyAllyApproved, defenderCardCount, defensePairs.length, myIdx, selectedCards]);
+  }, [isMyTurn, room, bc, isBcTakingParticipant, isBcDefender, isMyActiveAttack, isMyAllyApproved, attackSlotsLeft, defensePairs.length, myIdx, selectedCards]);
 
   const canPass =
     room.mode !== 'phom' &&
@@ -863,7 +962,7 @@ export function OnlineRoomTable({
           bc.bouts,
           bc.pileOnCards,
           bc.trumpSuit,
-          defenderCardCount
+          attackSlotsLeft
         );
       }
       if (suggested.length > 0) {
@@ -1033,6 +1132,26 @@ export function OnlineRoomTable({
               )}
             />
           )}
+
+          {!isSpectator &&
+            room.phase === 'playing' &&
+            room.mode === 'baichu' &&
+            bc &&
+            (bc.phase === 'playing' || bc.phase === 'taking') && (
+              <BaiChuTacticalDock
+                showCoAttack={isBcTeamPhase}
+                coAttackEnabled={bc.myCoAttackEnabled ?? true}
+                onToggleCoAttack={() =>
+                  emitAck('baichu:set-co-attack', { enabled: !(bc.myCoAttackEnabled ?? true) })
+                }
+                autoFinishEnabled={autoFinishEmpty}
+                onToggleAutoFinish={() => {
+                  const next = !autoFinishEmpty;
+                  setAutoFinishEmpty(next);
+                  writeBaiChuAutoFinishPref(next);
+                }}
+              />
+            )}
 
           {/* Optional Turn Countdown Pill (when host sets turn timer) */}
           {turnSecondsLeft !== null && room.phase === 'playing' && (
@@ -1358,24 +1477,26 @@ export function OnlineRoomTable({
             )}
 
             {!isSpectator && room.phase !== 'waiting' && myCards.length > 0 && (
-              <PlayerHand
-                cards={visibleMyCards}
-                selectedIds={selectedIds}
-                cardPairMap={isBcDefender ? cardPairMap : undefined}
-                disableScrub={isBcDefender}
-                meldCardIds={phomAnalysis?.meldCardIds}
-                mode={room.mode}
-                trumpSuit={bc?.trumpSuit ?? null}
-                fourColor={fourColor}
-                roundKey={room.roundKey}
-                dealing={dealing}
-                freshCardIds={freshGlowIds}
-                lastActionType={bc?.lastActionType ?? null}
-                canFlickPlay={canPlaySelected}
-                comboHint={comboHint}
-                playableCardIds={baiChuPlayableIds}
-                onQuickPlayCard={handleQuickPlayCard}
-                onToggleCard={(cardId) => {
+              <>
+                <BaiChuAutoFinishBanner autoFinish={autoFinish} />
+                <PlayerHand
+                  cards={visibleMyCards}
+                  selectedIds={selectedIds}
+                  cardPairMap={isBcDefender ? cardPairMap : undefined}
+                  disableScrub={isBcDefender}
+                  meldCardIds={phomAnalysis?.meldCardIds}
+                  mode={room.mode}
+                  trumpSuit={bc?.trumpSuit ?? null}
+                  fourColor={fourColor}
+                  roundKey={room.roundKey}
+                  dealing={dealing}
+                  freshCardIds={freshGlowIds}
+                  lastActionType={bc?.lastActionType ?? null}
+                  canFlickPlay={canPlaySelected}
+                  comboHint={autoFinish.active || autoFinish.held ? null : comboHint}
+                  playableCardIds={baiChuPlayableIds}
+                  onQuickPlayCard={handleQuickPlayCard}
+                  onToggleCard={(cardId) => {
                   if (room.mode === 'baichu' && isBcDefender && bc?.trumpSuit) {
                     const card = myCards.find((c) => c.id === cardId);
                     if (!card) return;
@@ -1403,7 +1524,8 @@ export function OnlineRoomTable({
                 }}
                 onSetSelection={setSelectedIds}
                 onFlickPlay={handlePlay}
-              />
+                />
+              </>
             )}
           </div>
         </motion.main>
@@ -1633,7 +1755,8 @@ export function OnlineRoomTable({
                           <span>Đã xong</span>
                         </span>
                       ) : (
-                        bc.bouts.length > 0 && (
+                        bc.bouts.length > 0 &&
+                        undefendedCount === 0 && (
                           <button
                             type="button"
                             onClick={() => emitAck('baichu:done-attack')}

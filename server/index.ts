@@ -567,6 +567,13 @@ io.on('connection', (socket) => {
     ack?.(roomManager.baiChuDoneAttack(user.id));
   });
 
+  socket.on(
+    'baichu:set-co-attack',
+    (payload: { enabled?: boolean }, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      ack?.(roomManager.baiChuSetCoAttack(user.id, Boolean(payload?.enabled)));
+    }
+  );
+
   socket.on('baichu:ally-ask', (ack?: (res: { ok: boolean; error?: string }) => void) => {
     ack?.(roomManager.baiChuAllyAsk(user.id));
   });

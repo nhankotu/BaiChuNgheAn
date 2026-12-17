@@ -62,6 +62,13 @@ import {
 import { BaiChuCenter } from './BaiChuCenter';
 import { DrawRevealOverlay } from './DrawRevealOverlay';
 import { FxCanvas } from './FxCanvas';
+import {
+  BaiChuAutoFinishBanner,
+  BaiChuTacticalDock,
+  readBaiChuAutoFinishPref,
+  writeBaiChuAutoFinishPref,
+} from './BaiChuTacticalControls';
+import { useBaiChuAutoFinish } from '../hooks/useBaiChuAutoFinish';
 import { MobileLandscapeGuard } from './MobileLandscapeGuard';
 import {
   COMBAT_ROLE_META,
@@ -144,6 +151,7 @@ export function SoloDemoTable({
   const [shakeSeq, setShakeSeq] = useState(0);
   const [winnerInfo, setWinnerInfo] = useState<{ seatId: SeatId; name: string; reason: string } | null>(null);
   const [endedModalDismissed, setEndedModalDismissed] = useState(false);
+  const [autoFinishEmpty, setAutoFinishEmpty] = useState<boolean>(() => readBaiChuAutoFinishPref());
 
   const timersRef = useRef<number[]>([]);
   const fxIdRef = useRef(1);
@@ -308,6 +316,27 @@ export function SoloDemoTable({
         : [],
     [bc, bcState]
   );
+  const undefendedCount = bc ? bc.bouts.filter((b) => !b.defense).length : 0;
+  const bcDefenderCardCount =
+    bc && bcState && bc.defenderSeatIndex !== null ? bcState.seats[bc.defenderSeatIndex].cards.length : 0;
+  const attackSlotsLeft =
+    bc && bc.bouts.length > 0 ? Math.max(0, bcDefenderCardCount - undefendedCount) : bcDefenderCardCount;
+  const isSequentialAttackerTurn =
+    !isBcTeamPhase ||
+    bc?.teamCoAttackOpen !== false ||
+    !bc ||
+    bc.bouts.length === 0 ||
+    bcActiveAttackers.find((idx) => !bc.attackersDone.includes(idx)) === 0;
+  const canThrowSimultaneous =
+    bc !== null &&
+    !bc.finishReveal &&
+    bc.phase === 'playing' &&
+    bc.allyFeedSeatIndex == null &&
+    bc.bouts.length > 0 &&
+    undefendedCount > 0 &&
+    Boolean(bc.teamCoAttackOpen) &&
+    attackSlotsLeft > 0 &&
+    bcActiveAttackers.includes(0);
   const isBcAttackerTeam =
     bc !== null &&
     bc.phase === 'playing' &&
@@ -318,12 +347,12 @@ export function SoloDemoTable({
     bc.phase === 'playing' &&
     bc.allyFeedSeatIndex == null &&
     !bc.finishOrder.includes(0) &&
-    !bc.bouts.some((b) => !b.defense) &&
-    (bc.bouts.length === 0
-      ? bc.attackerSeatIndex === 0
-      : bcActiveAttackers.includes(0));
+    ((bc.bouts.length === 0 && bc.attackerSeatIndex === 0) ||
+      (bc.bouts.length > 0 &&
+        bcActiveAttackers.includes(0) &&
+        ((undefendedCount === 0 && isSequentialAttackerTurn) || canThrowSimultaneous)));
   const isBcMyCoAttackDone = Boolean(
-    isBcMyActiveAttack && bc && bc.bouts.length > 0 && bc.attackersDone.includes(0)
+    isBcMyActiveAttack && bc && bc.bouts.length > 0 && undefendedCount === 0 && bc.attackersDone.includes(0)
   );
   const isBcMyAllyCanAsk =
     bc !== null &&
@@ -332,7 +361,7 @@ export function SoloDemoTable({
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === 0 &&
     bc.allyFeedStage === 'can-ask' &&
-    !bc.bouts.some((b) => !b.defense);
+    undefendedCount === 0;
   const isBcMyAllyAsking =
     bc !== null &&
     !bc.finishReveal &&
@@ -340,7 +369,7 @@ export function SoloDemoTable({
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === 0 &&
     bc.allyFeedStage === 'asking' &&
-    !bc.bouts.some((b) => !b.defense);
+    undefendedCount === 0;
   const isBcMyAllyApproved =
     bc !== null &&
     !bc.finishReveal &&
@@ -348,15 +377,13 @@ export function SoloDemoTable({
     isBcTeamPhase &&
     bc.allyFeedSeatIndex === 0 &&
     bc.allyFeedStage === 'approved' &&
-    !bc.bouts.some((b) => !b.defense);
-  const bcDefenderCardCount =
-    bc && bcState && bc.defenderSeatIndex !== null ? bcState.seats[bc.defenderSeatIndex].cards.length : 0;
+    undefendedCount === 0;
 
   const canBcAttackerAddMore = useMemo(() => {
-    if (!isBcMyActiveAttack || !bc || bc.bouts.length === 0 || bcDefenderCardCount <= 0) return false;
+    if (!isBcMyActiveAttack || !bc || bc.bouts.length === 0 || attackSlotsLeft <= 0) return false;
     const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
     return activeBottomCards.some((c) => ranks.has(c.rank));
-  }, [isBcMyActiveAttack, bc, bcDefenderCardCount, activeBottomCards]);
+  }, [isBcMyActiveAttack, bc, attackSlotsLeft, activeBottomCards]);
 
   const canBcAllyFeedMatch = useMemo(() => {
     if (!isBcMyAllyCanAsk || !bc || bcDefenderCardCount <= 0) return false;
@@ -390,6 +417,68 @@ export function SoloDemoTable({
     !bc.finishOrder.includes(0) &&
     !bc.pileOnDone.includes(0) &&
     activeBottomCards.length > 0;
+
+  const canBcPileOnMatch = useMemo(() => {
+    if (!isBcTakingParticipant || !bc) return false;
+    const ranks = getTableRankSet(bc.bouts, bc.pileOnCards);
+    return activeBottomCards.some((c) => ranks.has(c.rank));
+  }, [isBcTakingParticipant, bc, activeBottomCards]);
+
+  const autoFinishSpec = useMemo(() => {
+    if (winnerInfo || bcState?.winner || mode !== 'baichu' || !bc || bc.finishReveal) {
+      return null;
+    }
+    if (
+      bc.phase === 'playing' &&
+      undefendedCount === 0 &&
+      isBcMyActiveAttack &&
+      bc.bouts.length > 0 &&
+      !isBcMyCoAttackDone &&
+      !canBcAttackerAddMore
+    ) {
+      return {
+        key: `solo-atk:${roundKey}:${bc.bouts.length}:${bc.attackerSeatIndex}`,
+        action: 'done-attack' as const,
+      };
+    }
+    if (bc.phase === 'playing' && undefendedCount === 0 && isBcMyAllyCanAsk && !canBcAllyFeedMatch) {
+      return {
+        key: `solo-ally:${roundKey}:${bc.bouts.length}`,
+        action: 'done-attack' as const,
+      };
+    }
+    if (bc.phase === 'taking' && isBcTakingParticipant && !canBcPileOnMatch) {
+      return {
+        key: `solo-take:${roundKey}:${bc.bouts.length}:${bc.defenderSeatIndex}`,
+        action: 'done-pile' as const,
+      };
+    }
+    return null;
+  }, [
+    winnerInfo,
+    bcState?.winner,
+    mode,
+    bc,
+    undefendedCount,
+    isBcMyActiveAttack,
+    roundKey,
+    isBcMyCoAttackDone,
+    canBcAttackerAddMore,
+    isBcMyAllyCanAsk,
+    canBcAllyFeedMatch,
+    isBcTakingParticipant,
+    canBcPileOnMatch,
+  ]);
+
+  const autoFinish = useBaiChuAutoFinish({
+    enabled: autoFinishEmpty,
+    phaseKey: autoFinishSpec?.key ?? null,
+    onTrigger: () => {
+      if (!autoFinishSpec) return;
+      if (autoFinishSpec.action === 'done-pile') soloBaiChu.donePile(0);
+      else soloBaiChu.doneAttack(0);
+    },
+  });
 
   const undefendedBouts = useMemo(() => (bc ? bc.bouts.filter((b) => !b.defense) : []), [bc]);
 
@@ -526,7 +615,7 @@ export function SoloDemoTable({
             selectedCards,
             bc.bouts,
             bc.pileOnCards,
-            bcDefenderCardCount
+            attackSlotsLeft
           );
           return {
             text: check.valid
@@ -538,24 +627,31 @@ export function SoloDemoTable({
         if (bc.bouts.length > 0 && !canBcAttackerAddMore) {
           return {
             text: isBcMyCoAttackDone
-              ? 'Đã báo Xong lượt · Đang chờ đồng đội...'
-              : 'Không còn lá cùng cấp — bấm «Xong lượt» (hoặc nhấp đúp lá sáng nếu có)',
+              ? 'Đã xong lượt · Chờ đồng đội'
+              : 'Không còn lá trùng · Bấm Xong lượt',
             valid: null,
           };
         }
         return {
           text:
             bc.bouts.length === 0
-              ? `Chọn 1 hoặc nhiều lá cùng cấp để tự mở đợt tấn (nhấp đúp đánh nhanh, tối đa ${bcDefenderCardCount} lá)`
+              ? `Mở đợt (tối đa ${attackSlotsLeft} lá)`
               : isBcMyCoAttackDone
-                ? 'Đã báo Xong lượt · Có thể chọn bài tấn lại hoặc đợi đồng đội xong'
-                : `Cả 2 đồng đội cùng tấn tự do: chọn hoặc nhấp đúp lá sáng để tấn (tối đa ${bcDefenderCardCount} lá)`,
+                ? 'Đã xong lượt · Chờ đồng đội'
+                : canThrowSimultaneous
+                  ? `Ném bồi cùng lúc (còn ${attackSlotsLeft} chỗ)`
+                  : bc.teamCoAttackOpen === false
+                    ? `Theo thứ tự (tối đa ${attackSlotsLeft} lá)`
+                    : `Cùng tấn (tối đa ${attackSlotsLeft} lá)`,
           valid: null,
         };
       }
       if (isBcAttackerTeam) {
         if (bc.bouts.some((b) => !b.defense)) return { text: 'Đợi đối thủ đỡ hoặc ôm...', valid: null };
-        return { text: 'Đợi lượt tấn mở đợt...', valid: null };
+        return {
+          text: bc.teamCoAttackOpen === false ? 'Theo thứ tự · Đợi đồng đội' : 'Đợi lượt tấn mở đợt...',
+          valid: null,
+        };
       }
       return { text: 'Đợi lượt tấn công / phòng thủ...', valid: null };
     }
@@ -581,7 +677,7 @@ export function SoloDemoTable({
     if (!res.combo) return { text: 'Bộ bài chưa hợp lệ', valid: false };
     if (!res.valid) return { text: `${res.combo.label} · Chưa thắng được bài trên bàn`, valid: false };
     return { text: res.isChop ? `${res.combo.label} · CHẶT ĐƯỢC!` : `${res.combo.label} · Hợp lệ`, valid: true };
-  }, [mode, winnerInfo, bcState, bc, isBcDefender, isBcMyActiveAttack, isBcMyCoAttackDone, isBcMyAllyCanAsk, canBcAllyFeedMatch, isBcMyAllyAsking, isBcMyAllyApproved, canBcAttackerAddMore, isBcAttackerTeam, bcDefenderCardCount, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
+  }, [mode, winnerInfo, bcState, bc, isBcDefender, isBcMyActiveAttack, isBcMyCoAttackDone, isBcMyAllyCanAsk, canBcAllyFeedMatch, isBcMyAllyAsking, isBcMyAllyApproved, canBcAttackerAddMore, isBcAttackerTeam, bcDefenderCardCount, attackSlotsLeft, canThrowSimultaneous, undefendedBouts.length, defensePairs.length, phomAnalysis, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
 
   const baiChuPlayableIds = useMemo(() => {
     if (mode !== 'baichu' || !bc || bc.finishReveal) return null;
@@ -593,7 +689,7 @@ export function SoloDemoTable({
       isAttacking: (isBcMyActiveAttack && !isBcMyCoAttackDone) || isBcMyAllyApproved,
       isDefending: isBcDefender,
       isTakingSender: isBcTakingParticipant,
-      defenderCardCount: bcDefenderCardCount,
+      defenderCardCount: attackSlotsLeft,
       targetBoutId: activeTargetBout?.id ?? null,
       pairedBoutIds,
       pairedCardIds: new Set(defensePairs.map((p) => p.cardId)),
@@ -607,7 +703,7 @@ export function SoloDemoTable({
     isBcMyAllyApproved,
     isBcDefender,
     isBcTakingParticipant,
-    bcDefenderCardCount,
+    attackSlotsLeft,
     activeTargetBout?.id,
     pairedBoutIds,
     defensePairs,
@@ -624,7 +720,7 @@ export function SoloDemoTable({
       }
       if (bc.phase !== 'playing') return false;
       if (isBcMyActiveAttack || isBcMyAllyApproved) {
-        return canAttackBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards, bcDefenderCardCount).valid;
+        return canAttackBaiChuCards(selectedCards, bc.bouts, bc.pileOnCards, attackSlotsLeft).valid;
       }
       return false;
     }
@@ -633,7 +729,7 @@ export function SoloDemoTable({
     if (selectedCards.length === 0) return false;
     const prev = currentTrick.length > 0 && lastPlaySeat !== 'bottom' ? currentTrick : null;
     return mode === 'tlmn' ? canBeatTlmn(selectedCards, prev).valid : canBeatSam(selectedCards, prev).valid;
-  }, [mode, bc, isBcTakingParticipant, isBcDefender, isBcMyActiveAttack, isBcMyAllyApproved, bcDefenderCardCount, defensePairs.length, winnerInfo, turn, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
+  }, [mode, bc, isBcTakingParticipant, isBcDefender, isBcMyActiveAttack, isBcMyAllyApproved, attackSlotsLeft, defensePairs.length, winnerInfo, turn, phomPhase, selectedCards, currentTrick, lastPlaySeat]);
 
   const advanceTlmnTurn = useCallback(
     (nextSeats: Record<SeatId, SeatState>, fromSeat: SeatId, trickCards: Card[], trickOwner: SeatId | null) => {
@@ -896,7 +992,7 @@ export function SoloDemoTable({
           return;
         }
         if (isBcMyActiveAttack || isBcMyAllyApproved) {
-          if (canAttackBaiChuCards([card], bc.bouts, bc.pileOnCards, bcDefenderCardCount).valid) {
+          if (canAttackBaiChuCards([card], bc.bouts, bc.pileOnCards, attackSlotsLeft).valid) {
             soloBaiChu.attackCards(0, [cardId]);
             setSelectedIds(new Set());
           }
@@ -970,7 +1066,7 @@ export function SoloDemoTable({
           bc.bouts,
           bc.pileOnCards,
           bc.trumpSuit,
-          bcDefenderCardCount
+          attackSlotsLeft
         );
       }
       if (suggested.length > 0) {
@@ -1152,6 +1248,21 @@ export function SoloDemoTable({
                 seatCardCounts={seatCardCounts}
                 seatNames={bcState?.seats.map((s) => s.name)}
               />
+              {(bc.phase === 'playing' || bc.phase === 'taking') && (
+                <BaiChuTacticalDock
+                  showCoAttack={isBcTeamPhase}
+                  coAttackEnabled={bc.myCoAttackEnabled ?? true}
+                  onToggleCoAttack={() =>
+                    soloBaiChu.setCoAttackEnabled(!(bc.myCoAttackEnabled ?? true))
+                  }
+                  autoFinishEnabled={autoFinishEmpty}
+                  onToggleAutoFinish={() => {
+                    const next = !autoFinishEmpty;
+                    setAutoFinishEmpty(next);
+                    writeBaiChuAutoFinishPref(next);
+                  }}
+                />
+              )}
               <div className="absolute right-3 top-2.5 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md mland:right-2.5 mland:top-10 mland:text-[9px]">
                 {(['2v2', '1v1'] as const).map((v) => (
                   <button
@@ -1324,27 +1435,30 @@ export function SoloDemoTable({
 
           <div className="relative z-20 flex shrink-0 flex-col items-center pb-1.5 sm:pb-3 short:pb-1 mland:pb-0.5">
             {activeBottomCards.length > 0 && (
-              <PlayerHand
-                cards={visibleBottomCards}
-                selectedIds={selectedIds}
-                cardPairMap={mode === 'baichu' && isBcDefender ? cardPairMap : undefined}
-                disableScrub={mode === 'baichu' && isBcDefender}
-                meldCardIds={phomAnalysis?.meldCardIds}
-                mode={mode}
-                trumpSuit={bc?.trumpSuit ?? null}
-                fourColor={fourColor}
-                roundKey={roundKey}
-                dealing={dealing}
-                freshCardIds={freshGlowIds}
-                lastActionType={bc?.lastActionType ?? null}
-                canFlickPlay={canPlaySelected}
-                comboHint={comboHint}
-                playableCardIds={baiChuPlayableIds}
-                onQuickPlayCard={handleQuickPlayCard}
-                onToggleCard={handleToggleCard}
-                onSetSelection={setSelectedIds}
-                onFlickPlay={handleBottomPlay}
-              />
+              <>
+                <BaiChuAutoFinishBanner autoFinish={autoFinish} />
+                <PlayerHand
+                  cards={visibleBottomCards}
+                  selectedIds={selectedIds}
+                  cardPairMap={mode === 'baichu' && isBcDefender ? cardPairMap : undefined}
+                  disableScrub={mode === 'baichu' && isBcDefender}
+                  meldCardIds={phomAnalysis?.meldCardIds}
+                  mode={mode}
+                  trumpSuit={bc?.trumpSuit ?? null}
+                  fourColor={fourColor}
+                  roundKey={roundKey}
+                  dealing={dealing}
+                  freshCardIds={freshGlowIds}
+                  lastActionType={bc?.lastActionType ?? null}
+                  canFlickPlay={canPlaySelected}
+                  comboHint={autoFinish.active || autoFinish.held ? null : comboHint}
+                  playableCardIds={baiChuPlayableIds}
+                  onQuickPlayCard={handleQuickPlayCard}
+                  onToggleCard={handleToggleCard}
+                  onSetSelection={setSelectedIds}
+                  onFlickPlay={handleBottomPlay}
+                />
+              </>
             )}
           </div>
         </motion.main>
@@ -1476,7 +1590,8 @@ export function SoloDemoTable({
                         <span>Đã xong</span>
                       </span>
                     ) : (
-                      bc.bouts.length > 0 && (
+                      bc.bouts.length > 0 &&
+                      undefendedCount === 0 && (
                         <button
                           type="button"
                           onClick={() => soloBaiChu.doneAttack(0)}

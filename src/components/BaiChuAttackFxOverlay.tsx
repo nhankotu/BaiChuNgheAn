@@ -92,26 +92,40 @@ export function computeBaiChuCombatSnapshot(
     };
   }
 
-  // 2. Playing phase with undefended bout(s): ONLY defender is acting; arrow strictly from pending attacker -> defender
-  const undefended = [...bc.bouts].reverse().find((b) => !b.defense);
-  if (undefended) {
-    const tone: CombatTone = undefended.isAllyFeed ? 'ally' : 'attack';
+  // 2. Playing phase with undefended bout(s): ONLY defender is acting; beams point from ALL undefended attackers -> defender
+  const undefendedBouts = bc.bouts.filter((b) => !b.defense);
+  if (undefendedBouts.length > 0) {
+    const undefAttackers: number[] = [];
+    const toneByAttacker = new Map<number, CombatTone>();
+    for (const b of undefendedBouts) {
+      if (!undefAttackers.includes(b.attackerSeatIndex)) {
+        undefAttackers.push(b.attackerSeatIndex);
+      }
+      toneByAttacker.set(b.attackerSeatIndex, b.isAllyFeed ? 'ally' : 'attack');
+    }
+    const latestUndefended = undefendedBouts[undefendedBouts.length - 1];
     const beams: ActiveBeam[] =
-      defIdx !== null && undefended.attackerSeatIndex !== defIdx
-        ? [{ fromSeat: undefended.attackerSeatIndex, toSeat: defIdx, tone }]
+      defIdx !== null
+        ? undefAttackers
+            .filter((fromSeat) => fromSeat !== defIdx)
+            .map((fromSeat) => ({
+              fromSeat,
+              toSeat: defIdx,
+              tone: toneByAttacker.get(fromSeat) ?? 'attack',
+            }))
         : [];
     return {
       kind: 'undefended',
       beams,
       actingSeats: defIdx !== null ? [defIdx] : [],
-      pendingAttackers: [],
+      pendingAttackers: undefAttackers,
       doneAttackers: [],
       pendingPileSenders: [],
       donePileSenders: [],
-      pendingBoutAttacker: undefended.attackerSeatIndex,
-      pendingBoutIsAllyFeed: Boolean(undefended.isAllyFeed),
+      pendingBoutAttacker: latestUndefended.attackerSeatIndex,
+      pendingBoutIsAllyFeed: Boolean(latestUndefended.isAllyFeed),
       defenderSeat: defIdx,
-      allySeat: undefended.isAllyFeed ? undefended.attackerSeatIndex : null,
+      allySeat: latestUndefended.isAllyFeed ? latestUndefended.attackerSeatIndex : null,
     };
   }
 
@@ -179,7 +193,11 @@ export function computeBaiChuCombatSnapshot(
     direction: bc.direction,
     getCardCount: countAt,
   });
-  const pendingAttackers = activeAttackers.filter((idx) => !bc.attackersDone.includes(idx));
+  const rawPendingAttackers = activeAttackers.filter((idx) => !bc.attackersDone.includes(idx));
+  const pendingAttackers =
+    bc.teamCoAttackOpen === false && rawPendingAttackers.length > 1
+      ? [rawPendingAttackers[0]]
+      : rawPendingAttackers;
   const doneAttackers = activeAttackers.filter((idx) => bc.attackersDone.includes(idx));
   const beams: ActiveBeam[] =
     defIdx !== null

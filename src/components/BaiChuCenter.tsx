@@ -45,10 +45,12 @@ interface BaiChuCenterProps {
   onAllyRespond?: (accept: boolean) => void;
 }
 
-function TrumpSuitIcon({ suit }: { suit: Suit }) {
+function TrumpSuitIcon({ suit, className = '' }: { suit: Suit; className?: string }) {
   const isRed = suit === 'hearts' || suit === 'diamonds';
   return (
-    <span className={isRed ? 'text-rose-400' : 'text-stone-100'}>{getSuitSymbol(suit)}</span>
+    <span className={`${isRed ? 'text-rose-400' : 'text-stone-100'} ${className}`}>
+      {getSuitSymbol(suit)}
+    </span>
   );
 }
 
@@ -196,50 +198,65 @@ export function BaiChuCenter({
 
   return (
     <div className="relative flex h-full min-h-0 w-full items-center justify-center">
-      {/* LEFT SIDE: NOC STACK + FACE-UP TRUMP CARD */}
+      {/* LEFT SIDE: LARGER NOC STACK + SIDEWAYS TRUMP CARD */}
       {baiChu.phase !== 'draw-order' && baiChu.phase !== 'inspect-hand' && baiChu.trumpSuit && (
-        <div className="absolute left-0 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center sm:left-1">
-          <div className="relative flex items-center">
+        <div
+          className="absolute left-1 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center sm:left-2.5"
+          title={`Chất Chủ: ${getSuitLabelVi(baiChu.trumpSuit)} · Còn ${nocCount} lá Nọc`}
+        >
+          <div className="relative flex items-center pl-2 sm:pl-3 mland:pl-1.5">
             {baiChu.trumpCard && (
               <motion.div
                 key={`trump-${baiChu.trumpCard.id}`}
-                initial={{ rotateY: 180, scale: 0.72, opacity: 0, rotate: -14 }}
-                animate={{ rotateY: 0, scale: 1, opacity: 1, rotate: -14 }}
+                initial={{ rotateY: 180, scale: 0.72, opacity: 0, rotate: -90 }}
+                animate={{ rotateY: 0, scale: 1, opacity: 1, rotate: -90 }}
                 transition={{ duration: 0.65, ease: 'easeOut' }}
-                className="-mr-5 sm:-mr-7 mland:-mr-4"
+                className="z-0 -mr-3.5 origin-center sm:-mr-5 md:-mr-6 short:-mr-4 mland:-mr-3.5"
               >
                 <PlayingCard
                   card={baiChu.trumpCard}
                   fourColor={fourColor}
                   isPower
                   showHeoLabel={false}
-                  size="xs"
+                  size="sm"
                   elevation="table"
                 />
               </motion.div>
             )}
             {nocCount > 0 ? (
-              <motion.div
-                key={`noc-stack-${baiChu.lastDrawSeq}`}
-                initial={{ scale: 1.09, y: -4 }}
-                animate={{ scale: 1, y: 0 }}
-                transition={{ duration: 0.45, ease: 'easeOut' }}
-                className="relative h-[50px] w-[36px] overflow-hidden rounded-[6px] border border-amber-300/50 shadow-xl sm:h-[68px] sm:w-[48px] mland:h-[44px] mland:w-[32px]"
-              >
-                <CardBackPattern />
-              </motion.div>
+              <div className="relative z-10">
+                {nocCount > 6 && (
+                  <div className="pointer-events-none absolute -left-1 -top-1 h-full w-full overflow-hidden rounded-[6px] border border-amber-300/35 opacity-60 sm:rounded-[8px] mland:rounded-[5px]">
+                    <CardBackPattern />
+                  </div>
+                )}
+                {nocCount > 2 && (
+                  <div className="pointer-events-none absolute -left-0.5 -top-0.5 h-full w-full overflow-hidden rounded-[6px] border border-amber-300/45 opacity-80 sm:rounded-[8px] mland:rounded-[5px]">
+                    <CardBackPattern />
+                  </div>
+                )}
+                <motion.div
+                  key={`noc-stack-${baiChu.lastDrawSeq}`}
+                  initial={{ scale: 1.09, y: -4 }}
+                  animate={{ scale: 1, y: 0 }}
+                  transition={{ duration: 0.45, ease: 'easeOut' }}
+                  className="relative h-[54px] w-[38px] overflow-hidden rounded-[6px] border border-amber-300/60 shadow-2xl sm:h-[76px] sm:w-[54px] sm:rounded-[8px] md:h-[92px] md:w-[66px] short:h-[70px] short:w-[50px] mland:h-[44px] mland:w-[32px] mland:rounded-[5px]"
+                >
+                  <CardBackPattern />
+                </motion.div>
+              </div>
             ) : (
-              <div className="flex h-[50px] w-[36px] items-center justify-center rounded-[6px] border border-dashed border-white/25 bg-black/25 text-[9px] text-white/50 sm:h-[68px] sm:w-[48px] mland:h-[44px] mland:w-[32px]">
+              <div className="relative z-10 flex h-[54px] w-[38px] items-center justify-center rounded-[6px] border border-dashed border-white/25 bg-black/25 text-[9px] text-white/50 sm:h-[76px] sm:w-[54px] sm:rounded-[8px] md:h-[92px] md:w-[66px] short:h-[70px] short:w-[50px] mland:h-[44px] mland:w-[32px]">
                 Hết
               </div>
             )}
           </div>
 
-          <div className="mt-1 flex items-center gap-1 rounded-full border border-amber-400/45 bg-black/60 px-2 py-0.5 text-[9px] font-bold text-amber-200 shadow backdrop-blur-md sm:text-[10px] mland:px-1.5 mland:py-0 mland:text-[8px]">
-            <TrumpSuitIcon suit={baiChu.trumpSuit} />
-            <span>Chủ {getSuitLabelVi(baiChu.trumpSuit)}</span>
-            <span className="text-stone-400">·</span>
-            <Layers className="h-2.5 w-2.5 text-amber-300" />
+          <div className="mt-1.5 flex items-center gap-1 rounded-full border border-amber-400/50 bg-black/65 px-2 py-0.5 text-[10px] font-extrabold text-amber-200 shadow-lg backdrop-blur-md sm:px-2.5 sm:text-[11px] short:mt-1 mland:mt-1 mland:px-1.5 mland:py-0 mland:text-[9px]">
+            <Crown className="h-2.5 w-2.5 shrink-0 text-amber-300 sm:h-3 sm:w-3" />
+            <TrumpSuitIcon suit={baiChu.trumpSuit} className="text-sm leading-none sm:text-base mland:text-[11px]" />
+            <span className="text-stone-500">·</span>
+            <Layers className="h-2.5 w-2.5 shrink-0 text-amber-300 sm:h-3 sm:w-3" />
             <span>{nocCount}</span>
           </div>
         </div>
@@ -455,7 +472,7 @@ export function BaiChuCenter({
 
       {/* PHASE 3 & 4: PLAYING & TAKING ARENA */}
       {(baiChu.phase === 'playing' || baiChu.phase === 'taking') && (
-        <div className="flex h-full min-h-0 w-full flex-col items-center justify-center pl-14 pr-2 sm:pl-20 sm:pr-6 mland:pl-14 mland:pr-2">
+        <div className="flex h-full min-h-0 w-full flex-col items-center justify-center pl-16 pr-2 sm:pl-28 sm:pr-6 md:pl-36 short:pl-28 mland:pl-16 mland:pr-2">
           {/* Status / Truthful Turn & Visual Combat Pill */}
           {finishReveal ? (
             <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-500/35 via-amber-400/25 to-amber-500/35 px-3.5 py-1 text-[10px] font-bold tracking-normal text-amber-100 shadow-[0_0_20px_rgba(251,191,36,0.45)] backdrop-blur-md sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
@@ -534,7 +551,9 @@ export function BaiChuCenter({
               const isUndef = combatSnap?.kind === 'undefended';
               const isAllyPend = isUndef && combatSnap.pendingBoutIsAllyFeed;
               const attackerDisplay = isUndef
-                ? shortLabel(combatSnap.pendingBoutAttacker)
+                ? combatSnap.pendingAttackers.length > 1
+                  ? combatSnap.pendingAttackers.map((i) => shortLabel(i)).join(' & ')
+                  : shortLabel(combatSnap.pendingBoutAttacker)
                 : combatSnap && combatSnap.pendingAttackers.length > 0
                   ? combatSnap.pendingAttackers.map((i) => shortLabel(i)).join(' & ')
                   : shortLabel(spotlightSeat);
@@ -683,7 +702,20 @@ export function BaiChuCenter({
                 : `Đang chờ ${attSeatName} ra bài mở đợt...`}
             </div>
           ) : (
-            <div className="flex max-h-[168px] max-w-[540px] flex-wrap items-center justify-center gap-x-2.5 gap-y-3.5 overflow-y-auto overflow-x-hidden px-2.5 pb-3.5 pt-2 sm:max-h-[250px] sm:gap-x-3.5 sm:gap-y-4 short:max-h-[138px] short:gap-y-2 short:pb-2 short:pt-1 mland:max-h-[86px] mland:gap-x-2 mland:gap-y-2 mland:pb-1 mland:pt-0.5">
+            <div
+              className={`relative flex max-w-[540px] flex-wrap items-center justify-center gap-x-2.5 gap-y-3.5 px-2.5 pb-3.5 pt-2 sm:gap-x-3.5 sm:gap-y-4 short:gap-y-2 short:pb-2 short:pt-1 mland:gap-x-2 mland:gap-y-2 mland:pb-1 mland:pt-0.5 ${
+                baiChu.bouts.length > 4
+                  ? 'max-h-[168px] overflow-y-auto overflow-x-hidden sm:max-h-[250px] short:max-h-[138px] mland:max-h-[86px]'
+                  : 'overflow-visible'
+              }`}
+            >
+              <motion.div
+                key={`clash-${baiChu.bouts.length}-${baiChu.pileOnCards.length}`}
+                initial={{ opacity: 0.45, scale: 0.75 }}
+                animate={{ opacity: 0, scale: 1.45 }}
+                transition={{ duration: 0.42, ease: 'easeOut' }}
+                className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.22),transparent_65%)]"
+              />
               {baiChu.bouts.map((bout) => {
                 const pairVisual = !bout.defense ? boutPairMap?.get(bout.id) ?? null : null;
                 const isTargeted =

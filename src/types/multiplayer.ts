@@ -235,6 +235,8 @@ export interface BaiChuClientState {
   lastTakerSeatIndex?: number | null;
   lastRefillSeats?: number[];
   finishReveal?: BaiChuFinishReveal | null;
+  myCoAttackEnabled?: boolean;
+  teamCoAttackOpen?: boolean;
 }
 
 export interface ClientRoomState {

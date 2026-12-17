@@ -500,15 +500,15 @@ export function OpponentSeat({
           </div>
         ) : (
           <div className="relative flex items-center justify-center">
-            <div className="relative h-[40px] w-[42px] sm:h-[52px] sm:w-[54px] mland:h-[30px] mland:w-[34px]">
+            <div className="relative h-[44px] w-[48px] sm:h-[62px] sm:w-[68px] md:h-[74px] md:w-[84px] short:h-[58px] short:w-[64px] mland:h-[34px] mland:w-[38px]">
               {Array.from({ length: fanPreviewCount }).map((_, idx) => {
                 const offset = idx - (fanPreviewCount - 1) / 2;
                 return (
                   <div
                     key={idx}
-                    className={`absolute left-1/2 top-0 aspect-[5/7] w-[26px] overflow-hidden rounded-[4px] border-[1.5px] shadow-md transition-colors duration-200 sm:w-[34px] sm:rounded-[5px] mland:w-[20px] ${cardCountStyle.cardBorder}`}
+                    className={`absolute left-1/2 top-0 aspect-[5/7] w-[28px] overflow-hidden rounded-[4px] border-[1.5px] shadow-md transition-colors duration-200 sm:w-[40px] sm:rounded-[6px] md:w-[48px] short:w-[38px] mland:w-[22px] ${cardCountStyle.cardBorder}`}
                     style={{
-                      transform: `translateX(calc(-50% + ${offset * 4}px)) rotate(${offset * 6}deg)`,
+                      transform: `translateX(calc(-50% + ${offset * 5}px)) rotate(${offset * 6.5}deg)`,
                       transformOrigin: 'bottom center',
                     }}
                   >
@@ -517,7 +517,7 @@ export function OpponentSeat({
                 );
               })}
               <div
-                className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded-full border px-1.5 py-[1px] text-[10px] font-extrabold shadow-md transition-colors duration-200 mland:text-[9px] ${cardCountStyle.badge}`}
+                className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded-full border px-2 py-[1px] text-[11px] font-black shadow-md transition-colors duration-200 sm:text-xs mland:px-1.5 mland:text-[9px] ${cardCountStyle.badge}`}
               >
                 {cardCount}
               </div>

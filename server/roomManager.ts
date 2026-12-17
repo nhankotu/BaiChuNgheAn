@@ -41,6 +41,7 @@ import {
   handleBaiChuPickDraw,
   handleBaiChuPileOn,
   handleBaiChuReadyDraw,
+  handleBaiChuSetCoAttack,
   handleBaiChuTake,
   handleBaiChuTeammateChoice,
   scheduleBaiChuBotIfNeeded,
@@ -480,7 +481,7 @@ export class RoomManager {
       samDeclinedIds: Array.from(room.samDeclinedIds),
       nocCount: room.nocDeck.length,
       phomPhase: room.phomPhase,
-      baiChu: buildBaiChuClientView(room.baiChu),
+      baiChu: buildBaiChuClientView(room.baiChu, mySeatIndex),
       fxEvent: room.fxEvent,
       winner: room.winner,
       chat: room.chat,
@@ -2029,6 +2030,12 @@ export class RoomManager {
     const room = this.getRoomOfUser(userId);
     if (!room || room.mode !== 'baichu') return { ok: false, error: 'Không ở phòng Bài Chủ.' };
     return handleBaiChuDoneAttack(this.asBaiChuContext(room), userId);
+  }
+
+  public baiChuSetCoAttack(userId: string, enabled: boolean) {
+    const room = this.getRoomOfUser(userId);
+    if (!room || room.mode !== 'baichu') return { ok: false, error: 'Không ở phòng Bài Chủ.' };
+    return handleBaiChuSetCoAttack(this.asBaiChuContext(room), userId, enabled);
   }
 
   public baiChuAllyAsk(userId: string) {

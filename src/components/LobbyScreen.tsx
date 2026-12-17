@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  BookOpen,
   Bot,
+  ChevronRight,
   Clock,
   Eye,
   EyeOff,
@@ -17,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { GameMode } from '../types/card';
+import { GameRulesModal, QUICK_MODE_TIPS } from './GameRulesModal';
 import {
   DEFAULT_MATCH_SETTINGS,
   DEFAULT_TIME_SETTINGS,
@@ -71,6 +74,7 @@ export function LobbyScreen({
   const [matchSettings, setMatchSettings] = useState<RoomMatchSettings>(DEFAULT_MATCH_SETTINGS);
   const [joinCode, setJoinCode] = useState('');
   const [joinPassword, setJoinPassword] = useState('');
+  const [rulesOpen, setRulesOpen] = useState(false);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,6 +126,15 @@ export function LobbyScreen({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRulesOpen(true)}
+            className="interactive-btn flex min-h-[40px] items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200"
+          >
+            <BookOpen className="h-4 w-4 text-emerald-300" />
+            <span className="hidden sm:inline">Luật chơi</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenSoloDemo}
@@ -360,6 +373,33 @@ export function LobbyScreen({
             </button>
           </form>
 
+          {/* Quick Rules Summary Card */}
+          <div className="rounded-3xl border border-emerald-400/25 bg-[#081511]/85 p-4 shadow-xl backdrop-blur-xl sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-emerald-300" />
+                <h2 className="text-xs font-extrabold uppercase tracking-wide text-emerald-200">
+                  Luật nhanh · {MODE_LABELS[selectedMode]}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRulesOpen(true)}
+                className="interactive-btn flex items-center gap-0.5 rounded-full border border-amber-300/40 bg-amber-400/15 px-2.5 py-1 text-[11px] font-bold text-amber-200"
+              >
+                <span>Xem chi tiết</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <ul className="mt-2 space-y-1 text-[11px] text-stone-300">
+              {QUICK_MODE_TIPS[selectedMode].map((tip, idx) => (
+                <li key={idx} className="leading-snug">
+                  • {tip}
+                </li>
+              ))}
+            </ul>
+          </div>
+
           {/* Join by Code */}
           <form
             onSubmit={handleJoinByCode}
@@ -536,6 +576,12 @@ export function LobbyScreen({
           </div>
         </motion.section>
       </main>
+
+      <GameRulesModal
+        open={rulesOpen}
+        initialMode={selectedMode}
+        onClose={() => setRulesOpen(false)}
+      />
     </div>
   );
 }
