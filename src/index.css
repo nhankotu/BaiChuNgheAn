@@ -3,8 +3,9 @@
 @custom-variant mland (@media (orientation: landscape) and (max-height: 540px));
 
 :root {
-  --font-display: 'Playfair Display', Georgia, serif;
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Be Vietnam Pro', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Be Vietnam Pro', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-court: 'Playfair Display', Georgia, serif;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --gold-primary: #e5be67;
@@ -46,6 +47,10 @@ body,
 
 .font-display {
   font-family: var(--font-display);
+}
+
+.font-card-court {
+  font-family: var(--font-court);
 }
 
 /* Felt table surface themes */
@@ -204,8 +209,35 @@ body,
   animation: voicePulse 1.35s var(--ease-out) infinite;
 }
 
+@keyframes attackBeamFlow {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+.attack-beam-flow {
+  animation: attackBeamFlow 0.85s linear infinite;
+}
+
+@keyframes targetRingPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.45;
+  }
+}
+
+.target-ring-pulse {
+  animation: targetRingPulse 1.2s var(--ease-out) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .voice-halo {
+  .voice-halo,
+  .attack-beam-flow,
+  .target-ring-pulse {
     animation: none;
   }
   .felt-table,

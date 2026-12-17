@@ -16,6 +16,7 @@ import {
   Swords,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import type { Card, FxBurst, GameMode, SeatId, SeatState, TableTheme } from '../types/card';
 import {
@@ -53,6 +54,7 @@ import {
 import { useSoloBaiChu } from '../engine/useSoloBaiChu';
 import { cardSfx } from '../audio/cardSfx';
 import { useCardDrawReveal } from '../hooks/useCardDrawReveal';
+import { BaiChuAttackFxOverlay, getBaiChuSeatCombatRole } from './BaiChuAttackFxOverlay';
 import { BaiChuCenter } from './BaiChuCenter';
 import { DrawRevealOverlay } from './DrawRevealOverlay';
 import { FxCanvas } from './FxCanvas';
@@ -1041,6 +1043,43 @@ export function SoloDemoTable({
           <div className="felt-weave pointer-events-none absolute inset-0" />
           <div className="table-inner-stitch pointer-events-none absolute inset-2.5 rounded-[20px] sm:inset-4 sm:rounded-[38px] mland:inset-1.5 mland:rounded-[24px]" />
 
+          {mode === 'baichu' && bc && (
+            <>
+              <BaiChuAttackFxOverlay
+                baiChu={bc}
+                viewerSeatIndex={0}
+                seatNames={bcState?.seats.map((s) => s.name)}
+              />
+              <div className="absolute right-3 top-2.5 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-0.5 text-[10px] backdrop-blur-md mland:right-2.5 mland:top-10 mland:text-[9px]">
+                {(['2v2', '1v1'] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => {
+                      setSoloBaiChuVariant(v);
+                      setSelectedIds(new Set());
+                      setSelectedBoutId(null);
+                      setRoundKey((k) => k + 1);
+                      setDealing(true);
+                      for (let i = 0; i < 8; i++) {
+                        const dt = window.setTimeout(() => cardSfx.playDealTick(i), i * 215);
+                        timersRef.current.push(dt);
+                      }
+                      timersRef.current.push(window.setTimeout(() => setDealing(false), 2450));
+                    }}
+                    className={`rounded-full px-2 py-0.5 font-extrabold transition ${
+                      soloBaiChuVariant === v
+                        ? 'bg-gradient-to-r from-[#f4d47c] to-[#c48f29] text-stone-950'
+                        : 'text-stone-300 hover:text-white'
+                    }`}
+                  >
+                    {v === '2v2' ? '2 vs 2' : '1 vs 1'}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
           <div className="relative z-10 flex w-full justify-center pt-2 sm:pt-3 mland:pt-1">
             <OpponentSeat
               seat={
@@ -1059,6 +1098,8 @@ export function SoloDemoTable({
               mode={mode}
               micEnabled={micEnabled}
               layoutPosition="top"
+              combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 2) : null}
+              hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
             />
           </div>
 
@@ -1078,6 +1119,8 @@ export function SoloDemoTable({
                   mode={mode}
                   micEnabled={micEnabled}
                   layoutPosition="left"
+                  combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 3) : null}
+                  hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
                 />
               )}
             </div>
@@ -1087,6 +1130,7 @@ export function SoloDemoTable({
                 <BaiChuCenter
                   baiChu={bcState.baiChu}
                   mySeatIndex={0}
+                  viewerSeatIndex={0}
                   nocCount={bcState.nocDeck.length}
                   roundKey={roundKey}
                   fourColor={fourColor}
@@ -1094,19 +1138,6 @@ export function SoloDemoTable({
                   selectedBoutId={activeTargetBout?.id ?? null}
                   boutPairMap={isBcDefender ? boutPairMap : undefined}
                   fxEvent={fxEvent}
-                  soloVariant={soloBaiChuVariant}
-                  onChangeSoloVariant={(v) => {
-                    setSoloBaiChuVariant(v);
-                    setSelectedIds(new Set());
-                    setSelectedBoutId(null);
-                    setRoundKey((k) => k + 1);
-                    setDealing(true);
-                    for (let i = 0; i < 8; i++) {
-                      const dt = window.setTimeout(() => cardSfx.playDealTick(i), i * 215);
-                      timersRef.current.push(dt);
-                    }
-                    timersRef.current.push(window.setTimeout(() => setDealing(false), 2450));
-                  }}
                   onSelectBout={handleSelectBout}
                   onReadyDraw={() => soloBaiChu.readyDraw()}
                   onPickDraw={(num) => soloBaiChu.pickDraw(0, num)}
@@ -1155,6 +1186,8 @@ export function SoloDemoTable({
                   mode={mode}
                   micEnabled={micEnabled}
                   layoutPosition="right"
+                  combatRole={mode === 'baichu' ? getBaiChuSeatCombatRole(bc, 1) : null}
+                  hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
                 />
               )}
             </div>
@@ -1221,14 +1254,47 @@ export function SoloDemoTable({
         </motion.main>
 
         <footer className="relative z-30 mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 sm:px-5 sm:pb-3 mland:px-3 mland:pb-1 mland:pt-0">
-          <button
-            type="button"
-            onClick={onExitSolo}
-            className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-amber-300/35 bg-black/55 px-3 py-2 text-xs font-bold text-amber-200 backdrop-blur-md mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Chơi Online 4 Người</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onExitSolo}
+              className="interactive-btn flex min-h-[42px] items-center gap-1.5 rounded-full border border-amber-300/35 bg-black/55 px-3 py-2 text-xs font-bold text-amber-200 backdrop-blur-md mland:min-h-[34px] mland:px-2.5 mland:py-1 mland:text-[11px]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Chơi Online 4 Người</span>
+            </button>
+            {(() => {
+              const bottomRole =
+                mode === 'baichu' && !soloWinner ? getBaiChuSeatCombatRole(bc, 0) : null;
+              if (!bottomRole || bottomRole === 'co-attacker') return null;
+              return (
+                <span
+                  className={`hidden items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-extrabold sm:flex mland:flex mland:px-1.5 mland:py-0.5 mland:text-[9px] ${
+                    bottomRole === 'attacker'
+                      ? 'border-amber-300/75 bg-amber-500/20 text-amber-100'
+                      : bottomRole === 'ally-feed'
+                        ? 'border-cyan-300/75 bg-cyan-500/20 text-cyan-100'
+                        : 'border-rose-400/80 bg-rose-600/30 text-rose-100'
+                  }`}
+                >
+                  {bottomRole === 'attacker' && <Swords className="h-3 w-3 text-amber-300" />}
+                  {bottomRole === 'ally-feed' && <Zap className="h-3 w-3 text-cyan-300" />}
+                  {(bottomRole === 'defender' || bottomRole === 'taking') && (
+                    <Shield className="h-3 w-3 text-rose-300" />
+                  )}
+                  <span>
+                    {bottomRole === 'attacker'
+                      ? 'Bạn Tấn'
+                      : bottomRole === 'ally-feed'
+                        ? 'Bạn Xả bài'
+                        : bottomRole === 'taking'
+                          ? 'Ôm bài'
+                          : 'Bạn Đỡ'}
+                  </span>
+                </span>
+              );
+            })()}
+          </div>
 
           <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             {soloWinner && endedModalDismissed ? (

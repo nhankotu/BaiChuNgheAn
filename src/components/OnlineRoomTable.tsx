@@ -24,6 +24,7 @@ import {
   Users,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
 import type { FxBurst, GameMode, TableTheme } from '../types/card';
@@ -63,6 +64,7 @@ import {
 import { cardSfx } from '../audio/cardSfx';
 import { useCardDrawReveal } from '../hooks/useCardDrawReveal';
 import { VoiceMeshManager, type VoiceStatus } from '../network/voiceChat';
+import { BaiChuAttackFxOverlay, getBaiChuSeatCombatRole } from './BaiChuAttackFxOverlay';
 import { BaiChuCenter } from './BaiChuCenter';
 import { DrawRevealOverlay } from './DrawRevealOverlay';
 import { FxCanvas } from './FxCanvas';
@@ -925,6 +927,16 @@ export function OnlineRoomTable({
           <div className="felt-weave pointer-events-none absolute inset-0" />
           <div className="table-inner-stitch pointer-events-none absolute inset-2.5 rounded-[20px] sm:inset-4 sm:rounded-[38px] mland:inset-1.5 mland:rounded-[24px]" />
 
+          {room.phase === 'playing' && room.mode === 'baichu' && bc && (
+            <BaiChuAttackFxOverlay
+              baiChu={bc}
+              viewerSeatIndex={myIdx}
+              seatNames={room.seats.map((s) =>
+                s ? (s.botControlled ? `${s.name} (Bot hộ)` : s.name) : null
+              )}
+            />
+          )}
+
           {/* Optional Turn Countdown Pill (when host sets turn timer) */}
           {turnSecondsLeft !== null && room.phase === 'playing' && (
             <div
@@ -1002,6 +1014,8 @@ export function OnlineRoomTable({
                 fourColor={fourColor}
                 micEnabled={Boolean(seatTop?.voiceJoined)}
                 layoutPosition="top"
+                combatRole={room.mode === 'baichu' ? getBaiChuSeatCombatRole(bc, (myIdx + 2) % 4) : null}
+                hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
                 canRemoveBot={isHost && room.phase === 'waiting'}
                 onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 2) % 4 })}
                 canEnableBotTakeover={isHost && room.phase === 'playing'}
@@ -1025,6 +1039,8 @@ export function OnlineRoomTable({
                   fourColor={fourColor}
                   micEnabled={Boolean(seatLeft?.voiceJoined)}
                   layoutPosition="left"
+                  combatRole={room.mode === 'baichu' ? getBaiChuSeatCombatRole(bc, (myIdx + 3) % 4) : null}
+                  hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
                   canRemoveBot={isHost && room.phase === 'waiting'}
                   onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 3) % 4 })}
                   canEnableBotTakeover={isHost && room.phase === 'playing'}
@@ -1057,6 +1073,7 @@ export function OnlineRoomTable({
                 <BaiChuCenter
                   baiChu={bc}
                   mySeatIndex={isSpectator ? -1 : myIdx}
+                  viewerSeatIndex={myIdx}
                   nocCount={room.nocCount}
                   roundKey={room.roundKey}
                   fourColor={fourColor}
@@ -1120,6 +1137,8 @@ export function OnlineRoomTable({
                   fourColor={fourColor}
                   micEnabled={Boolean(seatRight?.voiceJoined)}
                   layoutPosition="right"
+                  combatRole={room.mode === 'baichu' ? getBaiChuSeatCombatRole(bc, (myIdx + 1) % 4) : null}
+                  hasUndefendedThreat={Boolean(bc && bc.phase === 'playing' && bc.bouts.some((b) => !b.defense))}
                   canRemoveBot={isHost && room.phase === 'waiting'}
                   onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 1) % 4 })}
                   canEnableBotTakeover={isHost && room.phase === 'playing'}
@@ -1265,35 +1284,77 @@ export function OnlineRoomTable({
         {/* BOTTOM ACTION DOCK */}
         <footer className="relative z-30 mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 sm:px-5 sm:pb-3 mland:px-3 mland:pb-1 mland:pt-0">
           {/* Local Player / Spectator Badge */}
-          <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/50 px-2.5 py-1.5 backdrop-blur-md sm:px-3 mland:py-1">
-            <div
-              className="relative flex h-7 w-7 items-center justify-center rounded-full border border-amber-300/70 text-[10px] font-extrabold text-white mland:h-6 mland:w-6"
-              style={{ background: (isSpectator ? user.accent : seatBottom?.accent) || user.accent }}
-            >
-              {(isSpectator ? user.initials : seatBottom?.initials) || user.initials}
-              {isHost && (
-                <Crown className="absolute -left-1 -top-1 h-3 w-3 rounded-full bg-amber-400 p-[1px] text-stone-950" />
-              )}
-              {voiceJoined && !micMuted && seatBottom?.isSpeaking && (
-                <span className="voice-halo pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-400" />
-              )}
-            </div>
-            <div className="leading-tight">
-              <div className="flex items-center gap-1 text-[11px] font-bold text-stone-100 sm:text-xs mland:text-[10px]">
-                <span className="max-w-[78px] truncate sm:max-w-[120px]">{user.displayName}</span>
-                {voiceJoined && (micMuted ? <MicOff className="h-3 w-3 text-rose-400" /> : <Mic className="h-3 w-3 text-emerald-400" />)}
-              </div>
-              <p className="text-[10px] font-semibold text-amber-300 mland:text-[9px]">
-                {isSpectator ? (
-                  <span className="text-sky-300">Đang xem bàn</span>
-                ) : (
-                  <>
-                    {seatBottom?.matchPoints ?? 0}
-                    {room.matchSettings?.targetPoints ? `/${room.matchSettings.targetPoints}` : ''} điểm
-                  </>
+          {(() => {
+            const bottomRole =
+              !isSpectator && room.phase === 'playing' && room.mode === 'baichu'
+                ? getBaiChuSeatCombatRole(bc, myIdx)
+                : null;
+            return (
+              <div
+                className={`flex items-center gap-2 rounded-full border bg-black/50 px-2.5 py-1.5 backdrop-blur-md sm:px-3 mland:py-1 ${
+                  bottomRole === 'defender' || bottomRole === 'taking'
+                    ? 'border-rose-400/70 shadow-[0_0_16px_rgba(251,113,133,0.35)]'
+                    : bottomRole === 'ally-feed'
+                      ? 'border-cyan-300/70 shadow-[0_0_16px_rgba(34,211,238,0.35)]'
+                      : bottomRole === 'attacker'
+                        ? 'border-amber-300/75 shadow-[0_0_16px_rgba(251,191,36,0.35)]'
+                        : 'border-white/10'
+                }`}
+              >
+                <div
+                  className="relative flex h-7 w-7 items-center justify-center rounded-full border border-amber-300/70 text-[10px] font-extrabold text-white mland:h-6 mland:w-6"
+                  style={{ background: (isSpectator ? user.accent : seatBottom?.accent) || user.accent }}
+                >
+                  {(isSpectator ? user.initials : seatBottom?.initials) || user.initials}
+                  {isHost && (
+                    <Crown className="absolute -left-1 -top-1 h-3 w-3 rounded-full bg-amber-400 p-[1px] text-stone-950" />
+                  )}
+                  {voiceJoined && !micMuted && seatBottom?.isSpeaking && (
+                    <span className="voice-halo pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-400" />
+                  )}
+                </div>
+                <div className="leading-tight">
+                  <div className="flex items-center gap-1 text-[11px] font-bold text-stone-100 sm:text-xs mland:text-[10px]">
+                    <span className="max-w-[78px] truncate sm:max-w-[120px]">{user.displayName}</span>
+                    {voiceJoined && (micMuted ? <MicOff className="h-3 w-3 text-rose-400" /> : <Mic className="h-3 w-3 text-emerald-400" />)}
+                  </div>
+                  <p className="text-[10px] font-semibold text-amber-300 mland:text-[9px]">
+                    {isSpectator ? (
+                      <span className="text-sky-300">Đang xem bàn</span>
+                    ) : (
+                      <>
+                        {seatBottom?.matchPoints ?? 0}
+                        {room.matchSettings?.targetPoints ? `/${room.matchSettings.targetPoints}` : ''} điểm
+                      </>
+                    )}
+                  </p>
+                </div>
+                {bottomRole && bottomRole !== 'co-attacker' && (
+                  <span
+                    className={`hidden items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-extrabold sm:flex mland:flex mland:text-[8px] ${
+                      bottomRole === 'attacker'
+                        ? 'border-amber-300/75 bg-amber-500/20 text-amber-100'
+                        : bottomRole === 'ally-feed'
+                          ? 'border-cyan-300/75 bg-cyan-500/20 text-cyan-100'
+                          : 'border-rose-400/80 bg-rose-600/30 text-rose-100'
+                    }`}
+                  >
+                    {bottomRole === 'attacker' && <Swords className="h-2.5 w-2.5 text-amber-300" />}
+                    {bottomRole === 'ally-feed' && <Zap className="h-2.5 w-2.5 text-cyan-300" />}
+                    {(bottomRole === 'defender' || bottomRole === 'taking') && (
+                      <Shield className="h-2.5 w-2.5 text-rose-300" />
+                    )}
+                    <span>
+                      {bottomRole === 'attacker'
+                        ? 'Tấn'
+                        : bottomRole === 'ally-feed'
+                          ? 'Xả bài'
+                          : bottomRole === 'taking'
+                            ? 'Ôm bài'
+                            : 'Đỡ'}
+                    </span>
+                  </span>
                 )}
-              </p>
-            </div>
             {!isSpectator && voiceStatus?.joined && voiceStatus.totalPeers > 0 && (
               <span
                 className={`ml-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${
@@ -1307,16 +1368,18 @@ export function OnlineRoomTable({
                   : 'Đang nối...'}
               </span>
             )}
-            {voiceStatus?.audioBlocked && (
-              <button
-                type="button"
-                onClick={() => voiceRef.current?.retryBlockedAudio()}
-                className="ml-1 rounded-full border border-amber-300/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200 animate-pulse"
-              >
-                Chạm mở loa
-              </button>
-            )}
-          </div>
+                {voiceStatus?.audioBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => voiceRef.current?.retryBlockedAudio()}
+                    className="ml-1 rounded-full border border-amber-300/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200 animate-pulse"
+                  >
+                    Chạm mở loa
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           {isSpectator ? (
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">

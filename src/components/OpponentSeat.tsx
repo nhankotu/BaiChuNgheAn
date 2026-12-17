@@ -1,5 +1,5 @@
 import { motion } from 'motion/react';
-import { Bot, Check, Crown, Mic, MicOff, UserPlus, WifiOff, X } from 'lucide-react';
+import { Bot, Check, Crown, Mic, MicOff, Shield, Swords, UserPlus, WifiOff, X, Zap } from 'lucide-react';
 import type { Card, GameMode } from '../types/card';
 import { CardBackPattern, PlayingCard } from './PlayingCard';
 
@@ -24,6 +24,8 @@ export interface SeatDisplayData {
   teamBadge?: { label: string; tone: 'ally' | 'enemy' | 'done' };
 }
 
+export type SeatCombatRole = 'attacker' | 'co-attacker' | 'defender' | 'taking' | 'ally-feed' | null;
+
 interface OpponentSeatProps {
   seat: SeatDisplayData | null;
   isTurn: boolean;
@@ -35,6 +37,8 @@ interface OpponentSeatProps {
   fourColor?: boolean;
   micEnabled: boolean;
   layoutPosition: 'top' | 'left' | 'right';
+  combatRole?: SeatCombatRole;
+  hasUndefendedThreat?: boolean;
   canRemoveBot?: boolean;
   onRemoveBot?: () => void;
   canEnableBotTakeover?: boolean;
@@ -52,6 +56,8 @@ export function OpponentSeat({
   fourColor = false,
   micEnabled,
   layoutPosition,
+  combatRole = null,
+  hasUndefendedThreat = false,
   canRemoveBot = false,
   onRemoveBot,
   canEnableBotTakeover = false,
@@ -132,6 +138,21 @@ export function OpponentSeat({
             <span className="voice-halo pointer-events-none absolute inset-0 rounded-full border-2 border-emerald-400/80" />
           )}
 
+          {/* Combat Role Target / Attack Halo */}
+          {(combatRole === 'defender' || combatRole === 'taking') && (
+            <span
+              className={`pointer-events-none absolute -inset-1 rounded-full border-2 border-rose-400/85 shadow-[0_0_16px_rgba(251,113,133,0.6)] ${
+                hasUndefendedThreat || combatRole === 'taking' ? 'target-ring-pulse' : ''
+              }`}
+            />
+          )}
+          {combatRole === 'attacker' && (
+            <span className="pointer-events-none absolute -inset-1 rounded-full border-2 border-amber-300/85 shadow-[0_0_16px_rgba(251,191,36,0.55)]" />
+          )}
+          {combatRole === 'ally-feed' && (
+            <span className="pointer-events-none absolute -inset-1 rounded-full border-2 border-cyan-300/85 shadow-[0_0_16px_rgba(34,211,238,0.55)]" />
+          )}
+
           {/* Turn Timer SVG Ring */}
           <svg className="pointer-events-none absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 48 48">
             <circle
@@ -184,9 +205,17 @@ export function OpponentSeat({
             className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs font-bold tracking-wide text-white shadow-lg transition-transform duration-200 sm:h-11 sm:w-11 sm:text-sm mland:h-7 mland:w-7 mland:text-[10px] ${
               seat.botControlled
                 ? 'border-cyan-300 ring-2 ring-cyan-400/80 shadow-[0_0_16px_rgba(34,211,238,0.45)]'
-                : isTurn
-                  ? 'scale-105 border-[#f4d47c] shadow-[0_0_16px_rgba(244,212,124,0.45)]'
-                  : 'border-white/20'
+                : combatRole === 'defender' || combatRole === 'taking'
+                  ? 'scale-105 border-rose-300 shadow-[0_0_18px_rgba(251,113,133,0.55)]'
+                  : combatRole === 'ally-feed'
+                    ? 'scale-105 border-cyan-300 shadow-[0_0_18px_rgba(34,211,238,0.55)]'
+                    : combatRole === 'attacker'
+                      ? 'scale-105 border-amber-300 shadow-[0_0_18px_rgba(251,191,36,0.55)]'
+                      : combatRole === 'co-attacker'
+                        ? 'border-amber-400/60'
+                        : isTurn
+                          ? 'scale-105 border-[#f4d47c] shadow-[0_0_16px_rgba(244,212,124,0.45)]'
+                          : 'border-white/20'
             } ${isDisconnected && !seat.botControlled ? 'opacity-50' : ''}`}
             style={{ background: seat.accent }}
           >
@@ -274,6 +303,34 @@ export function OpponentSeat({
             }`}
           >
             {seat.teamBadge.label}
+          </span>
+        )}
+
+        {/* Active Combat Role Pill */}
+        {!isWaiting && combatRole && combatRole !== 'co-attacker' && (
+          <span
+            className={`mt-0.5 flex items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 py-[1px] text-[9px] font-extrabold leading-none shadow-md mland:text-[8px] ${
+              combatRole === 'attacker'
+                ? 'border-amber-300/80 bg-amber-500/25 text-amber-100'
+                : combatRole === 'ally-feed'
+                  ? 'border-cyan-300/80 bg-cyan-500/25 text-cyan-100'
+                  : 'border-rose-400/85 bg-rose-600/35 text-rose-100'
+            }`}
+          >
+            {combatRole === 'attacker' && <Swords className="h-2.5 w-2.5 text-amber-300" />}
+            {combatRole === 'ally-feed' && <Zap className="h-2.5 w-2.5 text-cyan-300" />}
+            {(combatRole === 'defender' || combatRole === 'taking') && (
+              <Shield className="h-2.5 w-2.5 text-rose-300" />
+            )}
+            <span>
+              {combatRole === 'attacker'
+                ? 'Tấn'
+                : combatRole === 'ally-feed'
+                  ? 'Xả bài'
+                  : combatRole === 'taking'
+                    ? 'Ôm bài'
+                    : 'Đỡ'}
+            </span>
           </span>
         )}
 
