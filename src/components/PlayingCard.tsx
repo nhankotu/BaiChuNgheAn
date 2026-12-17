@@ -20,6 +20,7 @@ interface PlayingCardProps {
   onClick?: () => void;
   className?: string;
   badgeText?: string;
+  badgeTone?: 'amber' | 'final' | 'ally';
   pairVisual?: DefensePairVisual | null;
 }
 
@@ -92,7 +93,7 @@ function CourtCenterEmblem({ rank, color }: { rank: number; color: string }) {
       <svg viewBox="0 0 40 16" className="h-3 w-7 text-amber-600/85" fill="currentColor" aria-hidden="true">
         <path d="M4 13L2 4l9 5 9-7 9 7 9-5-2 9H4z" />
       </svg>
-      <span className="font-display text-base font-bold leading-none sm:text-xl md:text-2xl">{label}</span>
+      <span className="font-card-court text-base font-bold leading-none sm:text-xl md:text-2xl">{label}</span>
       <span className="mt-0.5 h-[1px] w-6 bg-amber-600/40" />
     </div>
   );
@@ -135,6 +136,7 @@ export const PlayingCard = memo(function PlayingCard({
   onClick,
   className = '',
   badgeText,
+  badgeTone = 'amber',
   pairVisual = null,
 }: PlayingCardProps) {
   const rankLabel = formatRank(card.rank);
@@ -142,6 +144,13 @@ export const PlayingCard = memo(function PlayingCard({
   const isCourt = card.rank >= 11 && card.rank <= 13;
   const isAce = card.rank === 14;
   const isTwo = card.rank === 15;
+  const badgeToneClass =
+    badgeTone === 'final'
+      ? 'bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-300 text-stone-950 ring-1 ring-amber-900/60 shadow-[0_2px_10px_rgba(251,191,36,0.75)]'
+      : badgeTone === 'ally'
+        ? 'bg-cyan-400 text-stone-950 ring-1 ring-cyan-950/40 shadow-sm'
+        : 'bg-amber-400 text-stone-950 ring-1 ring-amber-950/30 shadow-sm';
+  const isCompactBadge = size === 'xs' || size === 'sm';
 
   const shadowClass =
     selected || elevation === 'selected'
@@ -254,9 +263,11 @@ export const PlayingCard = memo(function PlayingCard({
             </div>
           )}
 
-          {/* Optional meld/tag badge */}
-          {badgeText && (
-            <div className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-amber-500 px-1.5 py-[1px] text-[8px] font-extrabold uppercase tracking-wider text-stone-950 shadow-sm sm:text-[9px]">
+          {/* Optional meld/tag badge for hand cards */}
+          {badgeText && faceUp && !isCompactBadge && (
+            <div
+              className={`pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 w-max whitespace-nowrap rounded-full px-2 py-[2px] text-[9px] font-bold leading-none tracking-normal sm:text-[10px] ${badgeToneClass}`}
+            >
               {badgeText}
             </div>
           )}
@@ -269,6 +280,15 @@ export const PlayingCard = memo(function PlayingCard({
         >
           <CardBackPattern />
         </div>
+
+        {/* Floating Badge for compact xs/sm cards (outside overflow-hidden face so Vietnamese diacritics never clip or wrap) */}
+        {badgeText && faceUp && isCompactBadge && (
+          <div
+            className={`pointer-events-none absolute -bottom-2 left-1/2 z-20 -translate-x-1/2 w-max whitespace-nowrap rounded-full px-1.5 py-[2px] text-[8px] font-bold leading-none tracking-normal sm:text-[9px] mland:text-[7.5px] ${badgeToneClass}`}
+          >
+            {badgeText}
+          </div>
+        )}
 
         {/* Paired Color + Border Overlay (outside overflow-hidden face so corner #N badge never clips) */}
         {pairVisual && faceUp && (
