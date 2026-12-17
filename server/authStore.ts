@@ -531,7 +531,7 @@ export class AuthStore {
       displayName,
       initials: computeInitials(displayName),
       accent: accent || AVATAR_ACCENTS[Math.floor(Math.random() * AVATAR_ACCENTS.length)],
-      passwordHash: hashPassword(crypto.randomBytes(12).toString('hex')),
+      passwordHash: 'guest:nologin',
       role: 'user',
       status: 'active',
       score: 0,
@@ -592,6 +592,18 @@ export class AuthStore {
       }
     }
     return revoked;
+  }
+
+  public hasActiveSession(userId: string): boolean {
+    const now = Date.now();
+    for (const [tok, sess] of this.sessions.entries()) {
+      if (now >= sess.expiresAt) {
+        this.sessions.delete(tok);
+        continue;
+      }
+      if (sess.userId === userId) return true;
+    }
+    return false;
   }
 
   public getUserById(userId: string): StoredUser | null {

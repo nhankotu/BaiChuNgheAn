@@ -97,6 +97,23 @@ function forceDisconnectByUserId(userId: string, reason: string | null) {
   disconnectSocketsById(sids, reason);
 }
 
+function evictUserFromRoom(userId: string, onlyIfWaiting = false) {
+  const curRoom = roomManager.getRoomOfUser(userId);
+  if (!curRoom) return;
+  if (onlyIfWaiting && curRoom.phase === 'playing') return;
+  const seatedVoice = curRoom.seats.some(
+    (s) => s !== null && !s.isBot && s.playerId === userId && s.voiceJoined
+  );
+  if (seatedVoice && io) {
+    for (const p of curRoom.seats) {
+      if (p && !p.isBot && p.voiceJoined && p.playerId !== userId && p.socketId) {
+        io.to(p.socketId).emit('rtc:peer-left', { peerId: userId });
+      }
+    }
+  }
+  roomManager.leaveRoom(userId, true);
+}
+
 function requireAdmin(req: express.Request, res: express.Response): UserProfile | null {
   const token = extractBearerToken(req);
   const user = authStore.verifyToken(token);
@@ -165,8 +182,11 @@ app.post('/api/auth/register', (req, res) => {
 app.post('/api/auth/logout', (req, res) => {
   const token = extractBearerToken(req);
   if (token) {
-    authStore.logoutToken(token);
+    const { userId } = authStore.logoutToken(token);
     forceDisconnectByTokens([token], null);
+    if (userId && !authStore.hasActiveSession(userId)) {
+      evictUserFromRoom(userId, false);
+    }
     notifyAdminsUpdated();
   }
   res.json({ ok: true });
@@ -234,6 +254,7 @@ app.post('/api/admin/users/:userId/reject', (req, res) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  evictUserFromRoom(req.params.userId, false);
   forceDisconnectByTokens(result.revokedTokens, 'Tài khoản của bạn đã bị Quản trị viên từ chối.');
   forceDisconnectByUserId(req.params.userId, 'Tài khoản của bạn đã bị Quản trị viên từ chối.');
   notifyAdminsUpdated();
@@ -248,6 +269,7 @@ app.post('/api/admin/users/:userId/lock', (req, res) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  evictUserFromRoom(req.params.userId, false);
   forceDisconnectByTokens(result.revokedTokens, 'Tài khoản của bạn đã bị Quản trị viên tạm khóa.');
   forceDisconnectByUserId(req.params.userId, 'Tài khoản của bạn đã bị Quản trị viên tạm khóa.');
   notifyAdminsUpdated();
@@ -274,6 +296,7 @@ app.post('/api/admin/users/:userId/kick', (req, res) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  evictUserFromRoom(req.params.userId, true);
   forceDisconnectByTokens(result.revokedTokens, 'Phiên đăng nhập của bạn đã bị Quản trị viên đăng xuất.');
   forceDisconnectByUserId(req.params.userId, 'Phiên đăng nhập của bạn đã bị Quản trị viên đăng xuất.');
   notifyAdminsUpdated();
@@ -310,6 +333,11 @@ app.post('/api/admin/users/:userId/role', (req, res) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  for (const [sid, u] of socketToUser.entries()) {
+    if (u.id === req.params.userId) {
+      socketToUser.set(sid, { ...u, role });
+    }
+  }
   notifyAdminsUpdated();
   res.json({ ok: true });
 });
@@ -322,6 +350,7 @@ app.delete('/api/admin/users/:userId', (req, res) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  evictUserFromRoom(req.params.userId, false);
   forceDisconnectByTokens(result.revokedTokens, 'Tài khoản này đã bị Quản trị viên xóa.');
   forceDisconnectByUserId(req.params.userId, 'Tài khoản này đã bị Quản trị viên xóa.');
   notifyAdminsUpdated();
@@ -568,7 +597,14 @@ socketServer.use((socket, next) => {
 socketServer.on('connection', (socket) => {
   const user = socketToUser.get(socket.id)!;
   socket.use((_packet, next) => {
-    if (!socketToToken.has(socket.id)) {
+    const tok = socketToToken.get(socket.id);
+    if (!tok || !authStore.verifyToken(tok)) {
+      socketToToken.delete(socket.id);
+      socketToUser.delete(socket.id);
+      socket.emit('auth:force-logout', {
+        reason: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+      });
+      setTimeout(() => socket.disconnect(true), 50);
       next(new Error('UNAUTHORIZED'));
       return;
     }
