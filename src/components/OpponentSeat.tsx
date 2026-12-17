@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
 import {
+  ArrowLeftRight,
   Bot,
   Check,
   Crown,
@@ -137,6 +138,13 @@ interface OpponentSeatProps {
   onRemoveBot?: () => void;
   canEnableBotTakeover?: boolean;
   onEnableBotTakeover?: () => void;
+  emptyLabel?: string;
+  emptyTeamBadge?: { label: string; tone: 'gold' | 'sky' };
+  canSitOrMoveHere?: boolean;
+  onSitOrMoveHere?: () => void;
+  canSwapHere?: boolean;
+  swapButtonLabel?: string;
+  onSwapHere?: () => void;
 }
 
 export function OpponentSeat({
@@ -156,12 +164,44 @@ export function OpponentSeat({
   onRemoveBot,
   canEnableBotTakeover = false,
   onEnableBotTakeover,
+  emptyLabel = 'Ghế trống',
+  emptyTeamBadge,
+  canSitOrMoveHere = false,
+  onSitOrMoveHere,
+  canSwapHere = false,
+  swapButtonLabel = 'Đổi chỗ',
+  onSwapHere,
 }: OpponentSeatProps) {
   if (!seat) {
+    if (canSitOrMoveHere && onSitOrMoveHere) {
+      return (
+        <button
+          type="button"
+          onClick={onSitOrMoveHere}
+          className="interactive-btn flex flex-col items-center justify-center rounded-2xl border border-dashed border-amber-300/45 bg-black/30 px-3 py-2 text-center backdrop-blur-sm transition hover:border-amber-300/80 hover:bg-amber-500/15 mland:px-2 mland:py-1"
+        >
+          <UserPlus className="h-4 w-4 text-amber-200/85 mland:h-3.5 mland:w-3.5" />
+          {emptyTeamBadge && (
+            <span
+              className={`mt-0.5 rounded-full border px-1.5 py-[1px] text-[8px] font-extrabold uppercase tracking-wider ${
+                emptyTeamBadge.tone === 'gold'
+                  ? 'border-amber-300/55 bg-amber-400/20 text-amber-200'
+                  : 'border-sky-300/55 bg-sky-400/20 text-sky-200'
+              }`}
+            >
+              {emptyTeamBadge.label}
+            </span>
+          )}
+          <span className="mt-0.5 text-[10px] font-bold text-amber-100 mland:text-[9px]">
+            {emptyLabel}
+          </span>
+        </button>
+      );
+    }
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/15 bg-black/20 px-3 py-2 text-center backdrop-blur-sm mland:px-2 mland:py-1">
         <UserPlus className="h-4 w-4 text-amber-200/45 mland:h-3.5 mland:w-3.5" />
-        <span className="mt-0.5 text-[10px] font-semibold text-stone-300/60 mland:text-[9px]">Ghế trống</span>
+        <span className="mt-0.5 text-[10px] font-semibold text-stone-300/60 mland:text-[9px]">{emptyLabel}</span>
       </div>
     );
   }
@@ -459,6 +499,16 @@ export function OpponentSeat({
             {seat.isReady && <Check className="h-2.5 w-2.5" />}
             {seat.isReady ? 'Sẵn sàng' : 'Đang đợi'}
           </span>
+        )}
+        {isWaiting && canSwapHere && onSwapHere && (
+          <button
+            type="button"
+            onClick={onSwapHere}
+            className="interactive-btn mt-1 flex items-center gap-1 rounded-full border border-amber-300/50 bg-amber-500/15 px-2 py-0.5 text-[9px] font-bold text-amber-100 hover:bg-amber-500/25 mland:text-[8px]"
+          >
+            <ArrowLeftRight className="h-2.5 w-2.5" />
+            <span>{swapButtonLabel}</span>
+          </button>
         )}
         {!isWaiting && seat.passed && (
           <span className="mt-1 rounded-full border border-stone-500/40 bg-stone-900/85 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-stone-300">

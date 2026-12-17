@@ -674,7 +674,7 @@ export function OnlineRoomTable({
           return {
             text: isMyCoAttackDone
               ? 'Đã báo Xong lượt · Đang chờ đồng đội tấn hoặc xong lượt...'
-              : 'Không còn lá cùng cấp — bấm «Xong lượt» (hoặc nhấp đúp lá sáng nếu có)',
+              : 'Không còn lá cùng cấp — bấm «Xong lượt» (hoặc nhấp đúp lá nhô lên nếu có)',
             valid: null,
           };
         }
@@ -1251,6 +1251,22 @@ export function OnlineRoomTable({
                 onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 2) % 4 })}
                 canEnableBotTakeover={isHost && room.phase === 'playing'}
                 onEnableBotTakeover={() => emitAck('room:bot-takeover', { seatIndex: (myIdx + 2) % 4 })}
+                emptyLabel={isSpectator ? 'Ngồi ghế này' : 'Chuyển sang'}
+                emptyTeamBadge={
+                  room.mode === 'baichu'
+                    ? {
+                        label: ((myIdx + 2) % 4) % 2 === 0 ? 'Đội Vàng' : 'Đội Lam',
+                        tone: ((myIdx + 2) % 4) % 2 === 0 ? 'gold' : 'sky',
+                      }
+                    : undefined
+                }
+                canSitOrMoveHere={room.phase === 'waiting'}
+                onSitOrMoveHere={() =>
+                  emitAck('room:move-seat', { targetSeatIndex: (myIdx + 2) % 4 })
+                }
+                canSwapHere={room.phase === 'waiting' && !isSpectator && Boolean(seatTop)}
+                swapButtonLabel={seatTop?.isBot || isHost ? 'Đổi chỗ' : 'Xin đổi'}
+                onSwapHere={() => emitAck('room:swap-seat', { toSeatIndex: (myIdx + 2) % 4 })}
               />
             )}
           </div>
@@ -1285,6 +1301,22 @@ export function OnlineRoomTable({
                   onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 3) % 4 })}
                   canEnableBotTakeover={isHost && room.phase === 'playing'}
                   onEnableBotTakeover={() => emitAck('room:bot-takeover', { seatIndex: (myIdx + 3) % 4 })}
+                  emptyLabel={isSpectator ? 'Ngồi ghế này' : 'Chuyển sang'}
+                  emptyTeamBadge={
+                    room.mode === 'baichu'
+                      ? {
+                          label: ((myIdx + 3) % 4) % 2 === 0 ? 'Đội Vàng' : 'Đội Lam',
+                          tone: ((myIdx + 3) % 4) % 2 === 0 ? 'gold' : 'sky',
+                        }
+                      : undefined
+                  }
+                  canSitOrMoveHere={room.phase === 'waiting'}
+                  onSitOrMoveHere={() =>
+                    emitAck('room:move-seat', { targetSeatIndex: (myIdx + 3) % 4 })
+                  }
+                  canSwapHere={room.phase === 'waiting' && !isSpectator && Boolean(seatLeft)}
+                  swapButtonLabel={seatLeft?.isBot || isHost ? 'Đổi chỗ' : 'Xin đổi'}
+                  onSwapHere={() => emitAck('room:swap-seat', { toSeatIndex: (myIdx + 3) % 4 })}
                 />
               )}
             </div>
@@ -1308,6 +1340,12 @@ export function OnlineRoomTable({
                   onToggleReady={() => emitAck('room:ready')}
                   onAddBot={() => emitAck('room:add-bot')}
                   onStartGame={() => emitAck('room:start')}
+                  onMoveSeat={(targetSeatIndex) => emitAck('room:move-seat', { targetSeatIndex })}
+                  onSwapSeat={(fromSeatIndex, toSeatIndex) =>
+                    emitAck('room:swap-seat', { fromSeatIndex, toSeatIndex })
+                  }
+                  onRespondSwap={(accept) => emitAck('room:respond-swap', { accept })}
+                  onShuffleTeams={() => emitAck('room:shuffle-teams')}
                 />
               ) : room.mode === 'baichu' && bc ? (
                 <BaiChuCenter
@@ -1393,6 +1431,22 @@ export function OnlineRoomTable({
                   onRemoveBot={() => emitAck('room:remove-bot', { seatIndex: (myIdx + 1) % 4 })}
                   canEnableBotTakeover={isHost && room.phase === 'playing'}
                   onEnableBotTakeover={() => emitAck('room:bot-takeover', { seatIndex: (myIdx + 1) % 4 })}
+                  emptyLabel={isSpectator ? 'Ngồi ghế này' : 'Chuyển sang'}
+                  emptyTeamBadge={
+                    room.mode === 'baichu'
+                      ? {
+                          label: ((myIdx + 1) % 4) % 2 === 0 ? 'Đội Vàng' : 'Đội Lam',
+                          tone: ((myIdx + 1) % 4) % 2 === 0 ? 'gold' : 'sky',
+                        }
+                      : undefined
+                  }
+                  canSitOrMoveHere={room.phase === 'waiting'}
+                  onSitOrMoveHere={() =>
+                    emitAck('room:move-seat', { targetSeatIndex: (myIdx + 1) % 4 })
+                  }
+                  canSwapHere={room.phase === 'waiting' && !isSpectator && Boolean(seatRight)}
+                  swapButtonLabel={seatRight?.isBot || isHost ? 'Đổi chỗ' : 'Xin đổi'}
+                  onSwapHere={() => emitAck('room:swap-seat', { toSeatIndex: (myIdx + 1) % 4 })}
                 />
               )}
             </div>

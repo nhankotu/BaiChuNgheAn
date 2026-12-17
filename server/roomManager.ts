@@ -6,6 +6,7 @@ import type {
   ClientSeatView,
   ClientSpectatorView,
   MatchChampionSummary,
+  PendingSeatSwap,
   RoomMatchSettings,
   RoomSummary,
   RoomTimeSettings,
@@ -98,6 +99,7 @@ interface ServerRoom {
   roundKey: number;
   seats: (ServerSeat | null)[];
   spectators: ServerSpectator[];
+  pendingSeatSwap: PendingSeatSwap | null;
   turnSeatIndex: number | null;
   turnEndsAt: number | null;
   timeSettings: RoomTimeSettings;
@@ -467,6 +469,7 @@ export class RoomManager {
       isSpectator,
       seats,
       spectators,
+      pendingSeatSwap: room.pendingSeatSwap,
       turnSeatIndex: room.turnSeatIndex,
       turnEndsAt: room.turnEndsAt,
       timeSettings: room.timeSettings,
@@ -544,6 +547,7 @@ export class RoomManager {
       roundKey: 1,
       seats: [hostSeat, null, null, null],
       spectators: [],
+      pendingSeatSwap: null,
       turnSeatIndex: null,
       turnEndsAt: null,
       timeSettings: sanitizeTimeSettings(opts.timeSettings),
@@ -715,7 +719,10 @@ export class RoomManager {
     return { ok: true, room, reconnected: false, asSpectator: false, autoSpectated: false };
   }
 
-  public sitDownFromSpectator(userId: string): { ok: boolean; error?: string } {
+  public sitDownFromSpectator(
+    userId: string,
+    preferredSeatIndex?: number
+  ): { ok: boolean; error?: string } {
     const room = this.getRoomOfUser(userId);
     if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
     if (room.phase === 'playing') {
@@ -724,11 +731,23 @@ export class RoomManager {
     this.cleanupLeftMidGameSeats(room);
     const specIdx = room.spectators.findIndex((s) => s.playerId === userId);
     if (specIdx === -1) return { ok: false, error: 'Bạn đã ngồi trên bàn chơi.' };
-    const emptyIdx = room.seats.findIndex((s) => s === null);
+    let emptyIdx = -1;
+    if (preferredSeatIndex !== undefined) {
+      if (!Number.isInteger(preferredSeatIndex) || preferredSeatIndex < 0 || preferredSeatIndex > 3) {
+        return { ok: false, error: 'Vị trí ghế không hợp lệ.' };
+      }
+      if (room.seats[preferredSeatIndex] !== null) {
+        return { ok: false, error: 'Ghế này đã có người ngồi.' };
+      }
+      emptyIdx = preferredSeatIndex;
+    } else {
+      emptyIdx = room.seats.findIndex((s) => s === null);
+    }
     if (emptyIdx === -1) return { ok: false, error: 'Bàn hiện đã đủ 4 người chơi.' };
 
     const spec = room.spectators.splice(specIdx, 1)[0];
     const stored = authStore.getUserById(userId);
+    room.pendingSeatSwap = null;
     room.seats[emptyIdx] = {
       seatIndex: emptyIdx,
       playerId: spec.playerId,
@@ -777,6 +796,7 @@ export class RoomManager {
 
     const seat = room.seats[seatIdx]!;
     room.seats[seatIdx] = null;
+    room.pendingSeatSwap = null;
     if (room.hostId === userId) {
       room.hostId = otherHumans[0].playerId;
       otherHumans[0].isReady = true;
@@ -904,6 +924,7 @@ export class RoomManager {
     }
 
     room.seats[seatIdx] = null;
+    room.pendingSeatSwap = null;
     this.addSystemChat(room, `${seat.name} đã rời phòng.`);
 
     const remainingHumans = room.seats.filter(
@@ -944,6 +965,7 @@ export class RoomManager {
     this.cleanupLeftMidGameSeats(room);
     room.mode = mode;
     room.phase = 'waiting';
+    room.pendingSeatSwap = null;
     room.winner = null;
     room.currentTrick = [];
     room.previousTrick = [];
@@ -1047,6 +1069,7 @@ export class RoomManager {
     if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu.' };
 
     this.cleanupLeftMidGameSeats(room);
+    room.pendingSeatSwap = null;
     const emptyIdx = room.seats.findIndex((s) => s === null);
     if (emptyIdx === -1) return { ok: false, error: 'Bàn đã đủ 4 người.' };
 
@@ -1094,6 +1117,262 @@ export class RoomManager {
     if (!target || !target.isBot) return { ok: false, error: 'Ghế này không phải Bot.' };
 
     room.seats[seatIndex] = null;
+    room.pendingSeatSwap = null;
+    this.onRoomBroadcast(room);
+    this.onLobbyBroadcast();
+    return { ok: true };
+  }
+
+  private maybeResetBaiChuTeamsOnSeatChange(room: ServerRoom, changedTeam: boolean) {
+    room.lastWinnerSeatIndex = null;
+    room.lastBaiChuFirstSeatIndex = null;
+    if (
+      room.mode === 'baichu' &&
+      changedTeam &&
+      (room.matchTeamPoints[0] > 0 ||
+        room.matchTeamPoints[1] > 0 ||
+        room.matchRoundNumber > 0 ||
+        room.matchChampion !== null)
+    ) {
+      room.matchTeamPoints = [0, 0];
+      room.matchRoundNumber = 0;
+      room.matchChampion = null;
+      for (const s of room.seats) {
+        if (s) s.matchPoints = 0;
+      }
+      this.addSystemChat(room, '🔄 Đội hình thay đổi — điểm trận được đặt lại về 0.');
+    }
+  }
+
+  private executeSeatSwap(room: ServerRoom, aIdx: number, bIdx: number) {
+    const seatA = room.seats[aIdx];
+    const seatB = room.seats[bIdx];
+    room.seats[aIdx] = seatB;
+    room.seats[bIdx] = seatA;
+    if (seatA) {
+      seatA.seatIndex = bIdx;
+      if (!seatA.isBot && seatA.playerId !== room.hostId) seatA.isReady = false;
+    }
+    if (seatB) {
+      seatB.seatIndex = aIdx;
+      if (!seatB.isBot && seatB.playerId !== room.hostId) seatB.isReady = false;
+    }
+    room.pendingSeatSwap = null;
+
+    const teamLabel = (idx: number) => (idx % 2 === 0 ? 'Đội Vàng' : 'Đội Lam');
+    if (seatA && seatB) {
+      const suffixA = room.mode === 'baichu' ? ` (${teamLabel(bIdx)})` : ` (Ghế ${bIdx + 1})`;
+      const suffixB = room.mode === 'baichu' ? ` (${teamLabel(aIdx)})` : ` (Ghế ${aIdx + 1})`;
+      this.addSystemChat(room, `🔄 ${seatA.name}${suffixA} ↔ ${seatB.name}${suffixB}`);
+    } else if (seatA) {
+      const suffix = room.mode === 'baichu' ? ` (${teamLabel(bIdx)})` : '';
+      this.addSystemChat(room, `🔄 ${seatA.name} chuyển sang ghế #${bIdx + 1}${suffix}.`);
+    }
+
+    this.maybeResetBaiChuTeamsOnSeatChange(room, aIdx % 2 !== bIdx % 2);
+    this.onRoomBroadcast(room);
+    this.onLobbyBroadcast();
+  }
+
+  public moveSeat(userId: string, targetSeatIndex: number): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.phase === 'playing') {
+      return { ok: false, error: 'Đang trong ván đấu, chưa thể đổi ghế.' };
+    }
+    if (!Number.isInteger(targetSeatIndex) || targetSeatIndex < 0 || targetSeatIndex > 3) {
+      return { ok: false, error: 'Vị trí ghế không hợp lệ.' };
+    }
+
+    this.cleanupLeftMidGameSeats(room);
+    if (room.spectators.some((s) => s.playerId === userId)) {
+      return this.sitDownFromSpectator(userId, targetSeatIndex);
+    }
+
+    const fromIdx = room.seats.findIndex((s) => s?.playerId === userId);
+    if (fromIdx === -1) return { ok: false, error: 'Không tìm thấy ghế của bạn.' };
+    if (fromIdx === targetSeatIndex) return { ok: true };
+    if (room.seats[targetSeatIndex] !== null) {
+      return { ok: false, error: 'Ghế này đã có người ngồi — hãy chọn Đổi chỗ.' };
+    }
+
+    this.executeSeatSwap(room, fromIdx, targetSeatIndex);
+    return { ok: true };
+  }
+
+  public swapSeat(
+    userId: string,
+    fromSeatIndex: number | undefined,
+    toSeatIndex: number
+  ): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.phase === 'playing') {
+      return { ok: false, error: 'Đang trong ván đấu, chưa thể đổi ghế.' };
+    }
+    if (!Number.isInteger(toSeatIndex) || toSeatIndex < 0 || toSeatIndex > 3) {
+      return { ok: false, error: 'Ghế đích không hợp lệ.' };
+    }
+
+    this.cleanupLeftMidGameSeats(room);
+    const mySeatIdx = room.seats.findIndex((s) => s?.playerId === userId);
+    let fromIdx: number;
+    if (fromSeatIndex !== undefined) {
+      if (!Number.isInteger(fromSeatIndex) || fromSeatIndex < 0 || fromSeatIndex > 3) {
+        return { ok: false, error: 'Ghế nguồn không hợp lệ.' };
+      }
+      if (room.hostId !== userId && fromSeatIndex !== mySeatIdx) {
+        return { ok: false, error: 'Chỉ chủ bàn mới sắp xếp được ghế của người khác.' };
+      }
+      fromIdx = fromSeatIndex;
+    } else {
+      fromIdx = mySeatIdx;
+    }
+
+    if (fromIdx === -1) return { ok: false, error: 'Bạn chưa ngồi vào ghế trên bàn.' };
+    if (fromIdx === toSeatIndex) return { ok: false, error: 'Hãy chọn một ghế khác để đổi.' };
+
+    const fromSeat = room.seats[fromIdx];
+    const toSeat = room.seats[toSeatIndex];
+    if (!fromSeat) return { ok: false, error: 'Ghế nguồn đang trống.' };
+
+    if (!toSeat) {
+      if (room.hostId === userId || fromSeat.playerId === userId) {
+        this.executeSeatSwap(room, fromIdx, toSeatIndex);
+        return { ok: true };
+      }
+      return { ok: false, error: 'Ghế đích đang trống.' };
+    }
+
+    if (room.hostId === userId || fromSeat.isBot || toSeat.isBot) {
+      this.executeSeatSwap(room, fromIdx, toSeatIndex);
+      return { ok: true };
+    }
+
+    room.pendingSeatSwap = {
+      fromSeatIndex: fromIdx,
+      toSeatIndex,
+      fromPlayerId: fromSeat.playerId,
+      toPlayerId: toSeat.playerId,
+      fromName: fromSeat.name,
+      toName: toSeat.name,
+    };
+    this.addSystemChat(room, `🔄 ${fromSeat.name} xin đổi ghế với ${toSeat.name}...`);
+    this.onRoomBroadcast(room);
+    return { ok: true };
+  }
+
+  public respondSeatSwap(userId: string, accept: boolean): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.phase === 'playing') {
+      room.pendingSeatSwap = null;
+      return { ok: false, error: 'Đang trong ván đấu.' };
+    }
+    const swap = room.pendingSeatSwap;
+    if (!swap) return { ok: false, error: 'Không có yêu cầu đổi ghế nào đang chờ.' };
+
+    if (userId === swap.fromPlayerId && !accept) {
+      room.pendingSeatSwap = null;
+      this.onRoomBroadcast(room);
+      return { ok: true };
+    }
+    if (userId !== swap.toPlayerId) {
+      return { ok: false, error: 'Chỉ người được mời đổi ghế mới trả lời được.' };
+    }
+    if (!accept) {
+      room.pendingSeatSwap = null;
+      this.addSystemChat(room, `${swap.toName} đã từ chối yêu cầu đổi ghế.`);
+      this.onRoomBroadcast(room);
+      return { ok: true };
+    }
+
+    const curFrom = room.seats[swap.fromSeatIndex];
+    const curTo = room.seats[swap.toSeatIndex];
+    if (!curFrom || !curTo || curFrom.playerId !== swap.fromPlayerId || curTo.playerId !== swap.toPlayerId) {
+      room.pendingSeatSwap = null;
+      this.onRoomBroadcast(room);
+      return { ok: false, error: 'Vị trí ghế đã thay đổi, yêu cầu đổi ghế không còn hợp lệ.' };
+    }
+
+    this.executeSeatSwap(room, swap.fromSeatIndex, swap.toSeatIndex);
+    return { ok: true };
+  }
+
+  public shuffleSeats(userId: string): { ok: boolean; error?: string } {
+    const room = this.getRoomOfUser(userId);
+    if (!room) return { ok: false, error: 'Bạn không ở trong phòng nào.' };
+    if (room.hostId !== userId) return { ok: false, error: 'Chỉ chủ bàn mới xáo đội hình.' };
+    if (room.phase === 'playing') return { ok: false, error: 'Đang trong ván đấu.' };
+
+    this.cleanupLeftMidGameSeats(room);
+    const occupied = this.getOccupiedSeats(room);
+    if (occupied.length < 2) {
+      return { ok: false, error: 'Cần ít nhất 2 người trong bàn để xáo vị trí.' };
+    }
+
+    const beforeTeam0 = room.seats
+      .filter((s, idx): s is ServerSeat => s !== null && idx % 2 === 0)
+      .map((s) => s.playerId)
+      .sort()
+      .join(',');
+    const beforeSig = room.seats.map((s) => s?.playerId ?? '_').join('|');
+
+    const shuffleList = <T,>(items: T[]): T[] => {
+      const arr = [...items];
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(0, i + 1);
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    };
+
+    let bestSlots: (ServerSeat | null)[] = [...room.seats];
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const candidate: (ServerSeat | null)[] = [null, null, null, null];
+      if (occupied.length === 4) {
+        const list = shuffleList(occupied);
+        for (let i = 0; i < 4; i++) candidate[i] = list[i];
+      } else {
+        const indices = shuffleList([0, 1, 2, 3]);
+        for (let i = 0; i < occupied.length; i++) candidate[indices[i]] = occupied[i];
+      }
+      const team0 = candidate
+        .filter((s, idx): s is ServerSeat => s !== null && idx % 2 === 0)
+        .map((s) => s.playerId)
+        .sort()
+        .join(',');
+      const sig = candidate.map((s) => s?.playerId ?? '_').join('|');
+      bestSlots = candidate;
+      if (occupied.length === 4 ? team0 !== beforeTeam0 : sig !== beforeSig) {
+        break;
+      }
+    }
+
+    if (occupied.length === 4) {
+      const afterTeam0 = bestSlots
+        .filter((s, idx): s is ServerSeat => s !== null && idx % 2 === 0)
+        .map((s) => s.playerId)
+        .sort()
+        .join(',');
+      if (afterTeam0 === beforeTeam0) {
+        const tmp = bestSlots[1];
+        bestSlots[1] = bestSlots[2];
+        bestSlots[2] = tmp;
+      }
+    }
+
+    room.seats = bestSlots;
+    for (let i = 0; i < 4; i++) {
+      const s = room.seats[i];
+      if (s) {
+        s.seatIndex = i;
+        if (!s.isBot && s.playerId !== room.hostId) s.isReady = false;
+      }
+    }
+    room.pendingSeatSwap = null;
+    this.maybeResetBaiChuTeamsOnSeatChange(room, true);
+    this.addSystemChat(room, '🎲 Chủ bàn đã chia lại vị trí / đội hình ngẫu nhiên!');
     this.onRoomBroadcast(room);
     this.onLobbyBroadcast();
     return { ok: true };
@@ -1106,6 +1385,7 @@ export class RoomManager {
     if (room.phase === 'playing') return { ok: false, error: 'Ván đang diễn ra.' };
 
     this.cleanupLeftMidGameSeats(room);
+    room.pendingSeatSwap = null;
     const occupied = this.getOccupiedSeats(room);
     if (room.mode === 'baichu') {
       if (occupied.length === 3) {

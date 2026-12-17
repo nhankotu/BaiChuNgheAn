@@ -3,4 +3,5 @@ dist/
 .env
 .DS_Store
 *.log
-server/data/users.json
+server/data/*.json
+server/data/*.tmp

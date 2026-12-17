@@ -183,7 +183,7 @@ export function BaiChuCenter({
       ? seatNames[baiChu.allyFeedSeatIndex] ?? 'Đồng đội'
       : null;
   const totalTableCards = baiChu.bouts.length + baiChu.pileOnCards.length;
-  const tableCardSize = totalTableCards >= 5 ? 'xs' : 'sm';
+  const tableCardSize = totalTableCards >= 9 ? 'xs' : 'sm';
   const isReadyInspect = baiChu.inspectReadySeats.includes(mySeatIndex);
   const finishReveal = baiChu.finishReveal ?? null;
   const finishRevealCardIds = new Set(finishReveal?.cards.map((c) => c.id) ?? []);
@@ -472,7 +472,7 @@ export function BaiChuCenter({
 
       {/* PHASE 3 & 4: PLAYING & TAKING ARENA */}
       {(baiChu.phase === 'playing' || baiChu.phase === 'taking') && (
-        <div className="flex h-full min-h-0 w-full flex-col items-center justify-center pl-16 pr-2 sm:pl-28 sm:pr-6 md:pl-36 short:pl-28 mland:pl-16 mland:pr-2">
+        <div className="flex h-full min-h-0 w-full flex-col items-center justify-center pl-[74px] pr-1.5 sm:pl-24 sm:pr-4 md:pl-28 short:pl-24 mland:pl-16 mland:pr-2">
           {/* Status / Truthful Turn & Visual Combat Pill */}
           {finishReveal ? (
             <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-500/35 via-amber-400/25 to-amber-500/35 px-3.5 py-1 text-[10px] font-bold tracking-normal text-amber-100 shadow-[0_0_20px_rgba(251,191,36,0.45)] backdrop-blur-md sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
@@ -482,8 +482,8 @@ export function BaiChuCenter({
               </span>
             </div>
           ) : combatSnap?.kind === 'taking' ? (
-            <div className="mb-1.5 flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-full border border-rose-400/60 bg-rose-950/80 px-2.5 py-0.5 text-[10px] font-bold text-rose-100 shadow backdrop-blur-md sm:px-3 sm:py-1 sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
-              <span className="flex items-center gap-1 rounded-full border border-rose-300/75 bg-rose-500/25 px-2 py-[1px] text-rose-100">
+            <div className="mb-1.5 flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-rose-400/60 bg-rose-950/80 px-2.5 py-1 text-[10px] font-bold text-rose-100 shadow backdrop-blur-md sm:gap-1.5 sm:rounded-full sm:px-3 sm:text-xs mland:mb-1 mland:py-0.5 mland:text-[10px]">
+              <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-300/75 bg-rose-500/25 px-2 py-[1px] text-rose-100">
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-300" />
                 <Plus className="h-3 w-3 shrink-0 text-rose-200" />
                 <span className="max-w-[130px] truncate sm:max-w-[200px]">
@@ -493,8 +493,8 @@ export function BaiChuCenter({
                     : 'Đang chốt'}
                 </span>
               </span>
-              <ChevronsRight className="h-3.5 w-3.5 text-rose-300" />
-              <span className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-[1px] text-rose-200">
+              <ChevronsRight className="h-3.5 w-3.5 shrink-0 text-rose-300" />
+              <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-black/45 px-2 py-[1px] text-rose-200">
                 <Shield className="h-3 w-3 shrink-0 text-rose-300" />
                 <span>
                   {shortLabel(combatSnap.defenderSeat)} ôm{' '}
@@ -694,7 +694,7 @@ export function BaiChuCenter({
               );
             })()}
 
-          {/* Attack / Defense Bouts Grid */}
+          {/* Attack / Defense Bouts Horizontal Arena */}
           {baiChu.bouts.length === 0 ? (
             <div className="rounded-full border border-white/15 bg-black/30 px-4 py-1.5 text-[11px] font-medium text-stone-200 mland:py-1 mland:text-[10px]">
               {spotlightSeat === mySeatIndex
@@ -702,13 +702,7 @@ export function BaiChuCenter({
                 : `Đang chờ ${attSeatName} ra bài mở đợt...`}
             </div>
           ) : (
-            <div
-              className={`relative flex max-w-[540px] flex-wrap items-center justify-center gap-x-2.5 gap-y-3.5 px-2.5 pb-3.5 pt-2 sm:gap-x-3.5 sm:gap-y-4 short:gap-y-2 short:pb-2 short:pt-1 mland:gap-x-2 mland:gap-y-2 mland:pb-1 mland:pt-0.5 ${
-                baiChu.bouts.length > 4
-                  ? 'max-h-[168px] overflow-y-auto overflow-x-hidden sm:max-h-[250px] short:max-h-[138px] mland:max-h-[86px]'
-                  : 'overflow-visible'
-              }`}
-            >
+            <div className="relative flex w-full max-w-full items-center justify-center">
               <motion.div
                 key={`clash-${baiChu.bouts.length}-${baiChu.pileOnCards.length}`}
                 initial={{ opacity: 0.45, scale: 0.75 }}
@@ -716,138 +710,146 @@ export function BaiChuCenter({
                 transition={{ duration: 0.42, ease: 'easeOut' }}
                 className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,rgba(251,191,36,0.22),transparent_65%)]"
               />
-              {baiChu.bouts.map((bout) => {
-                const pairVisual = !bout.defense ? boutPairMap?.get(bout.id) ?? null : null;
-                const isTargeted =
-                  !bout.defense &&
-                  !pairVisual &&
-                  selectedBoutId === bout.id;
-                const canClickBout =
-                  baiChu.phase === 'playing' &&
-                  baiChu.defenderSeatIndex === mySeatIndex &&
-                  !bout.defense;
-                const attOrigin = getSeatFlightOffset(bout.attackerSeatIndex, effectiveViewerSeat);
-                const defOrigin = getSeatFlightOffset(baiChu.defenderSeatIndex, effectiveViewerSeat);
-                const isAttackFinal = finishRevealCardIds.has(bout.attack.id);
-                const isDefFinal = bout.defense ? finishRevealCardIds.has(bout.defense.id) : false;
+              <div className="baichu-hscroll relative flex w-full max-w-full flex-nowrap items-center overflow-x-auto overflow-y-visible px-2 pb-5 pt-2 sm:px-3 sm:pb-6 sm:pt-2.5 short:pb-4 short:pt-1.5 mland:pb-3.5 mland:pt-1">
+                <div className="mx-auto flex w-max flex-nowrap items-center gap-2.5 sm:gap-4 short:gap-3 mland:gap-2">
+                  {baiChu.bouts.map((bout) => {
+                    const pairVisual = !bout.defense ? boutPairMap?.get(bout.id) ?? null : null;
+                    const isTargeted =
+                      !bout.defense &&
+                      !pairVisual &&
+                      selectedBoutId === bout.id;
+                    const canClickBout =
+                      baiChu.phase === 'playing' &&
+                      baiChu.defenderSeatIndex === mySeatIndex &&
+                      !bout.defense;
+                    const attOrigin = getSeatFlightOffset(bout.attackerSeatIndex, effectiveViewerSeat);
+                    const defOrigin = getSeatFlightOffset(baiChu.defenderSeatIndex, effectiveViewerSeat);
+                    const isAttackFinal = finishRevealCardIds.has(bout.attack.id);
+                    const isDefFinal = bout.defense ? finishRevealCardIds.has(bout.defense.id) : false;
 
-                return (
-                  <div
-                    key={bout.id}
-                    onClick={() => canClickBout && onSelectBout(bout.id)}
-                    className={`relative flex items-center rounded-xl p-0.5 transition ${
-                      canClickBout ? 'cursor-pointer' : ''
-                    } ${
-                      isTargeted && baiChu.defenderSeatIndex === mySeatIndex
-                        ? 'animate-pulse ring-2 ring-amber-300/90'
-                        : ''
-                    }`}
-                  >
-                    <motion.div
-                      initial={{ scale: 0.84, opacity: 0, x: attOrigin.x, y: attOrigin.y }}
-                      animate={{ scale: 1, opacity: 1, x: 0, y: 0 }}
-                      transition={{ type: 'spring', stiffness: 520, damping: 30, mass: 0.7 }}
-                      className={
-                        isAttackFinal
-                          ? 'relative z-30 rounded-lg ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.85)]'
-                          : ''
-                      }
-                    >
-                      <PlayingCard
-                        card={bout.attack}
-                        fourColor={fourColor}
-                        isPower={bout.attack.suit === baiChu.trumpSuit}
-                        showHeoLabel={false}
-                        pairVisual={pairVisual}
-                        badgeTone={isAttackFinal ? 'final' : bout.isAllyFeed ? 'ally' : 'amber'}
-                        badgeText={
-                          isAttackFinal
-                            ? bout.attack.suit === baiChu.trumpSuit
-                              ? 'Chủ · Cuối'
-                              : 'Lá cuối'
-                            : bout.attack.suit === baiChu.trumpSuit
-                              ? 'Chủ'
-                              : bout.isAllyFeed
-                                ? 'Xả bài'
-                                : undefined
-                        }
-                        size={tableCardSize}
-                        layoutId={`${roundKey}-${bout.attack.id}`}
-                        elevation="table"
-                      />
-                    </motion.div>
-                    {bout.defense && (
+                    return (
+                      <div
+                        key={bout.id}
+                        onClick={() => canClickBout && onSelectBout(bout.id)}
+                        className={`relative flex shrink-0 items-center rounded-xl p-0.5 transition ${
+                          canClickBout ? 'cursor-pointer' : ''
+                        } ${
+                          isTargeted && baiChu.defenderSeatIndex === mySeatIndex
+                            ? 'animate-pulse ring-2 ring-amber-300/90'
+                            : ''
+                        }`}
+                      >
+                        <motion.div
+                          initial={{ scale: 0.84, opacity: 0, x: attOrigin.x, y: attOrigin.y }}
+                          animate={{ scale: 1, opacity: 1, x: 0, y: 0 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 30, mass: 0.7 }}
+                          className={
+                            isAttackFinal
+                              ? 'relative z-30 rounded-lg ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.85)]'
+                              : ''
+                          }
+                        >
+                          <PlayingCard
+                            card={bout.attack}
+                            fourColor={fourColor}
+                            isPower={bout.attack.suit === baiChu.trumpSuit}
+                            showHeoLabel={false}
+                            pairVisual={pairVisual}
+                            badgeTone={isAttackFinal ? 'final' : bout.isAllyFeed ? 'ally' : 'amber'}
+                            badgeText={
+                              isAttackFinal
+                                ? bout.attack.suit === baiChu.trumpSuit
+                                  ? 'Chủ · Cuối'
+                                  : 'Lá cuối'
+                                : bout.attack.suit === baiChu.trumpSuit
+                                  ? 'Chủ'
+                                  : bout.isAllyFeed
+                                    ? 'Xả bài'
+                                    : undefined
+                            }
+                            size={tableCardSize}
+                            layoutId={`${roundKey}-${bout.attack.id}`}
+                            elevation="table"
+                          />
+                        </motion.div>
+                        {bout.defense && (
+                          <motion.div
+                            initial={{ scale: 0.86, opacity: 0, x: defOrigin.x, y: defOrigin.y }}
+                            animate={{ scale: 1, opacity: 1, x: 0, y: 0 }}
+                            transition={{ type: 'spring', stiffness: 560, damping: 32, mass: 0.65 }}
+                            className={`${
+                              tableCardSize === 'sm'
+                                ? '-ml-4 mt-3.5 rotate-[6deg] sm:-ml-5 sm:mt-4 short:-ml-4 short:mt-3 mland:-ml-3 mland:mt-2.5'
+                                : '-ml-2.5 mt-2.5 rotate-[6deg] sm:-ml-3 sm:mt-3 short:-ml-2 short:mt-2 mland:-ml-2 mland:mt-2'
+                            } ${
+                              isDefFinal
+                                ? 'relative z-30 rounded-lg ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.85)]'
+                                : ''
+                            }`}
+                          >
+                            <PlayingCard
+                              card={bout.defense}
+                              fourColor={fourColor}
+                              isPower={bout.defense.suit === baiChu.trumpSuit}
+                              showHeoLabel={false}
+                              badgeTone={isDefFinal ? 'final' : 'amber'}
+                              badgeText={
+                                isDefFinal
+                                  ? bout.defense.suit === baiChu.trumpSuit
+                                    ? 'Chủ · Cuối'
+                                    : 'Lá cuối'
+                                  : bout.defense.suit === baiChu.trumpSuit
+                                    ? 'Chủ'
+                                    : undefined
+                              }
+                              size={tableCardSize}
+                              layoutId={`${roundKey}-${bout.defense.id}`}
+                              elevation="table"
+                            />
+                          </motion.div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Extra Pile-On Cards during Taking Phase */}
+                  {baiChu.pileOnCards.map((p) => {
+                    const pileOrigin = getSeatFlightOffset(p.fromSeatIndex, effectiveViewerSeat);
+                    const isPileFinal = finishRevealCardIds.has(p.card.id);
+                    return (
                       <motion.div
-                        initial={{ scale: 0.86, opacity: 0, x: defOrigin.x, y: defOrigin.y }}
+                        key={p.card.id}
+                        initial={{ scale: 0.85, opacity: 0, x: pileOrigin.x, y: pileOrigin.y }}
                         animate={{ scale: 1, opacity: 1, x: 0, y: 0 }}
-                        transition={{ type: 'spring', stiffness: 560, damping: 32, mass: 0.65 }}
-                        className={`-ml-5 mt-2 rotate-[8deg] sm:-ml-7 mland:-ml-4 ${
-                          isDefFinal
+                        transition={{ type: 'spring', stiffness: 540, damping: 32, mass: 0.65 }}
+                        className={`shrink-0 ${
+                          isPileFinal
                             ? 'relative z-30 rounded-lg ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.85)]'
                             : ''
                         }`}
                       >
                         <PlayingCard
-                          card={bout.defense}
+                          card={p.card}
                           fourColor={fourColor}
-                          isPower={bout.defense.suit === baiChu.trumpSuit}
+                          isPower={p.card.suit === baiChu.trumpSuit}
                           showHeoLabel={false}
-                          badgeTone={isDefFinal ? 'final' : 'amber'}
+                          badgeTone={isPileFinal ? 'final' : 'amber'}
                           badgeText={
-                            isDefFinal
-                              ? bout.defense.suit === baiChu.trumpSuit
+                            isPileFinal
+                              ? p.card.suit === baiChu.trumpSuit
                                 ? 'Chủ · Cuối'
                                 : 'Lá cuối'
-                              : bout.defense.suit === baiChu.trumpSuit
-                                ? 'Chủ'
-                                : undefined
+                              : 'Gửi'
                           }
                           size={tableCardSize}
-                          layoutId={`${roundKey}-${bout.defense.id}`}
+                          layoutId={`${roundKey}-${p.card.id}`}
                           elevation="table"
                         />
                       </motion.div>
-                    )}
-                  </div>
-                );
-              })}
-
-              {/* Extra Pile-On Cards during Taking Phase */}
-              {baiChu.pileOnCards.map((p) => {
-                const pileOrigin = getSeatFlightOffset(p.fromSeatIndex, effectiveViewerSeat);
-                const isPileFinal = finishRevealCardIds.has(p.card.id);
-                return (
-                  <motion.div
-                    key={p.card.id}
-                    initial={{ scale: 0.85, opacity: 0, x: pileOrigin.x, y: pileOrigin.y }}
-                    animate={{ scale: 1, opacity: 1, x: 0, y: 0 }}
-                    transition={{ type: 'spring', stiffness: 540, damping: 32, mass: 0.65 }}
-                    className={
-                      isPileFinal
-                        ? 'relative z-30 rounded-lg ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.85)]'
-                        : ''
-                    }
-                  >
-                    <PlayingCard
-                      card={p.card}
-                      fourColor={fourColor}
-                      isPower={p.card.suit === baiChu.trumpSuit}
-                      showHeoLabel={false}
-                      badgeTone={isPileFinal ? 'final' : 'amber'}
-                      badgeText={
-                        isPileFinal
-                          ? p.card.suit === baiChu.trumpSuit
-                            ? 'Chủ · Cuối'
-                            : 'Lá cuối'
-                          : 'Gửi'
-                      }
-                      size={tableCardSize}
-                      layoutId={`${roundKey}-${p.card.id}`}
-                      elevation="table"
-                    />
-                  </motion.div>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
         </div>

@@ -10,7 +10,14 @@ import type {
   UserProfile,
 } from './types/multiplayer';
 import { cardSfx } from './audio/cardSfx';
-import { clearSession, createSocket, loadSession, saveSession, verifyTokenApi } from './network/socketClient';
+import {
+  clearSession,
+  createSocket,
+  loadSession,
+  logoutApi,
+  saveSession,
+  verifyTokenApi,
+} from './network/socketClient';
 import { AuthScreen } from './components/AuthScreen';
 import { LobbyScreen } from './components/LobbyScreen';
 import { OnlineRoomTable } from './components/OnlineRoomTable';
@@ -39,6 +46,8 @@ export function App() {
   const [fourColor, setFourColor] = useState(false);
   const [sfxMuted, setSfxMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [adminPendingCount, setAdminPendingCount] = useState(0);
+  const [adminRefreshTick, setAdminRefreshTick] = useState(0);
 
   const invitedRoomRef = useRef<string | null>(readInvitedRoomCode());
   const socketRef = useRef<Socket | null>(null);
@@ -80,9 +89,29 @@ export function App() {
           clearSession();
           setUser(null);
           setRoomState(null);
+          setAdminPendingCount(0);
           setView('auth');
           notify('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
         }
+      });
+
+      s.on('auth:force-logout', (payload?: { reason?: string }) => {
+        socketRef.current?.disconnect();
+        socketRef.current = null;
+        clearSession();
+        setUser(null);
+        setRoomState(null);
+        setSocketConnected(false);
+        setAdminPendingCount(0);
+        setView('auth');
+        notify(payload?.reason || 'Phiên đăng nhập của bạn đã bị đăng xuất.');
+      });
+
+      s.on('admin:updated', (payload?: { pendingCount?: number }) => {
+        if (typeof payload?.pendingCount === 'number') {
+          setAdminPendingCount(payload.pendingCount);
+        }
+        setAdminRefreshTick((t) => t + 1);
       });
 
       s.on('rooms:list', (list: RoomSummary[]) => {
@@ -140,14 +169,18 @@ export function App() {
     connectSocket(profile);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const token = user?.token ?? '';
+    await logoutApi(token);
     socketRef.current?.disconnect();
     socketRef.current = null;
     clearSession();
     setUser(null);
     setRoomState(null);
     setSocketConnected(false);
+    setAdminPendingCount(0);
     setView('auth');
+    notify('Đã đăng xuất an toàn.');
   };
 
   const handleCreateRoom = (payload: {
@@ -217,10 +250,13 @@ export function App() {
           user={user}
           rooms={rooms}
           connected={socketConnected}
+          adminPendingCount={adminPendingCount}
+          adminRefreshTick={adminRefreshTick}
+          onNotify={notify}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           onRefreshRooms={() => socketRef.current?.emit('rooms:refresh')}
-          onLogout={handleLogout}
+          onLogout={() => void handleLogout()}
           onOpenSoloDemo={() => setView('solo')}
         />
       )}

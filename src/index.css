@@ -246,3 +246,19 @@ body,
     transition: none;
   }
 }
+
+.baichu-hscroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(229, 190, 103, 0.45) transparent;
+}
+.baichu-hscroll::-webkit-scrollbar {
+  height: 5px;
+  width: 5px;
+}
+.baichu-hscroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.baichu-hscroll::-webkit-scrollbar-thumb {
+  background: rgba(229, 190, 103, 0.45);
+  border-radius: 9999px;
+}

@@ -12,6 +12,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Target,
   Trophy,
@@ -19,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { GameMode } from '../types/card';
+import { AdminPanelModal } from './AdminPanelModal';
 import { GameRulesModal, QUICK_MODE_TIPS } from './GameRulesModal';
 import {
   DEFAULT_MATCH_SETTINGS,
@@ -37,6 +39,9 @@ interface LobbyScreenProps {
   user: UserProfile;
   rooms: RoomSummary[];
   connected: boolean;
+  adminPendingCount?: number;
+  adminRefreshTick?: number;
+  onNotify?: (msg: string) => void;
   onCreateRoom: (payload: {
     name: string;
     mode: GameMode;
@@ -61,6 +66,9 @@ export function LobbyScreen({
   user,
   rooms,
   connected,
+  adminPendingCount = 0,
+  adminRefreshTick = 0,
+  onNotify,
   onCreateRoom,
   onJoinRoom,
   onRefreshRooms,
@@ -75,6 +83,7 @@ export function LobbyScreen({
   const [joinCode, setJoinCode] = useState('');
   const [joinPassword, setJoinPassword] = useState('');
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,6 +118,11 @@ export function LobbyScreen({
           <div>
             <div className="flex items-center gap-2">
               <p className="text-sm font-bold text-white">{user.displayName}</p>
+              {user.role === 'admin' && (
+                <span className="rounded-full border border-amber-300/60 bg-amber-500/25 px-1.5 py-0 text-[9px] font-extrabold text-amber-200">
+                  ADMIN
+                </span>
+              )}
               <span
                 className={`inline-block h-2 w-2 rounded-full ${
                   connected ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
@@ -126,6 +140,22 @@ export function LobbyScreen({
         </div>
 
         <div className="flex items-center gap-2">
+          {user.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setAdminOpen(true)}
+              className="interactive-btn relative flex min-h-[40px] items-center gap-1.5 rounded-full border border-amber-300/60 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-100 shadow"
+            >
+              <ShieldCheck className="h-4 w-4 text-amber-300" />
+              <span className="hidden sm:inline">Quản trị</span>
+              {adminPendingCount > 0 && (
+                <span className="flex h-4 min-w-[16px] animate-pulse items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white">
+                  {adminPendingCount}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setRulesOpen(true)}
@@ -582,6 +612,17 @@ export function LobbyScreen({
         initialMode={selectedMode}
         onClose={() => setRulesOpen(false)}
       />
+
+      {user.role === 'admin' && (
+        <AdminPanelModal
+          open={adminOpen}
+          token={user.token}
+          currentUserId={user.id}
+          refreshTick={adminRefreshTick}
+          onClose={() => setAdminOpen(false)}
+          onNotify={(msg) => onNotify?.(msg)}
+        />
+      )}
     </div>
   );
 }

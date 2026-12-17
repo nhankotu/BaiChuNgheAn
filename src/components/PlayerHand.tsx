@@ -199,24 +199,6 @@ export function PlayerHand({
     return 92;
   }, [isMobileLandscape, isShortViewport, viewportSize.w]);
 
-  const findCardAtPoint = (clientX: number, clientY: number, checkY: boolean): string | null => {
-    // Check from rightmost / front-most (top zIndex) to leftmost so overlapped cards hit accurately
-    for (let i = cards.length - 1; i >= 0; i--) {
-      const id = cards[i].id;
-      const node = cardRefs.current.get(id);
-      if (!node) continue;
-      const rect = node.getBoundingClientRect();
-      if (
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        (!checkY || (clientY >= rect.top && clientY <= rect.bottom))
-      ) {
-        return id;
-      }
-    }
-    return null;
-  };
-
   const singleRowMax = isMobileLandscape || viewportSize.w < 640 ? 12 : 14;
   const isMultiRow = cards.length > singleRowMax;
   const rowCount = !isMultiRow ? 1 : cards.length > (isMobileLandscape ? 24 : 28) ? 3 : 2;
@@ -274,12 +256,44 @@ export function PlayerHand({
           x: (c - mid) * stepX,
           y: baseRowY + lift,
           rotate: 0,
-          zIndex: idx + 1,
+          zIndex: r * 100 + c + 1,
         };
       }
     }
     return list;
   }, [isMultiRow, cards, rowCount, isMobileLandscape, effectiveCardWidth, containerWidth, selectedIds, cardPairMap]);
+
+  const computedZIndices = useMemo(() => {
+    const isFilteringPlayable =
+      !dealing && playableCardIds !== null && playableCardIds !== undefined;
+    return cards.map((card, idx) => {
+      const baseZ = rowLayouts?.[idx]?.zIndex ?? idx + 1;
+      const isSelected = selectedIds.has(card.id) || Boolean(cardPairMap?.has(card.id));
+      const isPlayableHint = isFilteringPlayable && playableCardIds.has(card.id) && !isSelected;
+      return baseZ + (isSelected ? 60 : isPlayableHint ? 30 : 0);
+    });
+  }, [cards, rowLayouts, dealing, playableCardIds, selectedIds, cardPairMap]);
+
+  const findCardAtPoint = (clientX: number, clientY: number, checkY: boolean): string | null => {
+    // Sort by visual zIndex descending so lifted/selected cards win hit-testing over neighbors
+    const order = cards
+      .map((_, i) => i)
+      .sort((a, b) => (computedZIndices[b] ?? 0) - (computedZIndices[a] ?? 0));
+    for (const i of order) {
+      const id = cards[i].id;
+      const node = cardRefs.current.get(id);
+      if (!node) continue;
+      const rect = node.getBoundingClientRect();
+      if (
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        (!checkY || (clientY >= rect.top && clientY <= rect.bottom))
+      ) {
+        return id;
+      }
+    }
+    return null;
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     cardSfx.unlock();
@@ -428,8 +442,8 @@ export function PlayerHand({
           const isSelected = selectedIds.has(card.id) || Boolean(pairVisual);
           const isFilteringPlayable =
             !dealing && playableCardIds !== null && playableCardIds !== undefined;
-          const isCardPlayable =
-            !isFilteringPlayable || playableCardIds.has(card.id) || isSelected;
+          const isPlayableHint =
+            isFilteringPlayable && playableCardIds.has(card.id) && !isSelected;
           const isMeld = meldCardIds?.has(card.id) ?? false;
           const newIdx = newOrderMap.get(card.id);
           const isFreshCard = !dealing && Boolean(freshCardIds?.has(card.id));
@@ -444,7 +458,15 @@ export function PlayerHand({
               isSelected,
               isMobileLandscape
             );
+          const playableLiftY = isPlayableHint
+            ? isMobileLandscape
+              ? -8
+              : isMultiRow
+                ? -7
+                : -11
+            : 0;
           const extraY = isSelected && dragLiftY !== 0 ? dragLiftY : 0;
+          const visualZIndex = computedZIndices[idx] ?? pose.zIndex;
 
           return (
             <motion.div
@@ -464,10 +486,10 @@ export function PlayerHand({
               }
               animate={{
                 x: pose.x,
-                y: pose.y + extraY,
+                y: pose.y + playableLiftY + extraY,
                 rotate: pose.rotate,
                 scale: isSelected ? 1.05 : 1,
-                opacity: isCardPlayable ? 1 : 0.44,
+                opacity: 1,
               }}
               transition={
                 dragLiftY !== 0 && isSelected
@@ -504,7 +526,7 @@ export function PlayerHand({
               style={{
                 position: 'absolute',
                 bottom: isMobileLandscape ? (isMultiRow ? 6 : 11) : 4,
-                zIndex: pose.zIndex,
+                zIndex: visualZIndex,
                 transformOrigin: '50% 140%',
                 cursor: 'pointer',
               }}
@@ -524,11 +546,9 @@ export function PlayerHand({
                 className={
                   isFreshCard && !isSelected
                     ? 'rounded-[9px] ring-2 ring-amber-300/85 shadow-[0_0_16px_rgba(251,191,36,0.48)]'
-                    : isFilteringPlayable && isCardPlayable && !isSelected
-                      ? 'rounded-[9px] ring-1 ring-emerald-300/80 shadow-[0_0_10px_rgba(52,211,153,0.3)]'
-                      : !isCardPlayable
-                        ? 'brightness-75 saturate-75'
-                        : ''
+                    : isPlayableHint
+                      ? 'rounded-[9px] ring-2 ring-emerald-300/85 shadow-[0_0_12px_rgba(52,211,153,0.42)]'
+                      : ''
                 }
                 badgeText={
                   isMeld

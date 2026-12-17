@@ -1,5 +1,55 @@
 import type { Card, FxBurst, GameMode, Suit } from './card';
 
+export type UserRole = 'admin' | 'user';
+export type UserAccountStatus = 'pending' | 'active' | 'rejected' | 'locked';
+
+export interface AuthSystemSettings {
+  autoApproveRegistration: boolean;
+  allowGuestLogin: boolean;
+  enforceSingleSession: boolean;
+  sessionTtlHours: number;
+}
+
+export interface PublicAuthConfig {
+  autoApproveRegistration: boolean;
+  allowGuestLogin: boolean;
+}
+
+export interface AdminUserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  initials: string;
+  accent: string;
+  role: UserRole;
+  status: UserAccountStatus;
+  score: number;
+  wins: number;
+  createdAt: number;
+  approvedAt: number | null;
+  approvedBy: string | null;
+  lastLoginAt: number | null;
+  activeSessionCount: number;
+  isOnline: boolean;
+  isSeedAdmin: boolean;
+}
+
+export interface AdminOverviewResponse {
+  settings: AuthSystemSettings;
+  users: AdminUserRecord[];
+  stats: {
+    total: number;
+    pending: number;
+    active: number;
+    locked: number;
+    rejected: number;
+    onlineCount: number;
+    guestOnlineCount: number;
+  };
+  storageMode: 'local-json';
+  adminUsername: string;
+}
+
 export interface UserProfile {
   id: string;
   username: string;
@@ -9,6 +59,9 @@ export interface UserProfile {
   score: number;
   wins: number;
   token: string;
+  role?: UserRole;
+  status?: UserAccountStatus;
+  isGuest?: boolean;
 }
 
 export type TimePreset = 'unlimited' | 'standard' | 'fast' | 'custom';
@@ -239,6 +292,15 @@ export interface BaiChuClientState {
   teamCoAttackOpen?: boolean;
 }
 
+export interface PendingSeatSwap {
+  fromSeatIndex: number;
+  toSeatIndex: number;
+  fromPlayerId: string;
+  toPlayerId: string;
+  fromName: string;
+  toName: string;
+}
+
 export interface ClientRoomState {
   code: string;
   name: string;
@@ -250,6 +312,7 @@ export interface ClientRoomState {
   isSpectator: boolean;
   seats: (ClientSeatView | null)[];
   spectators: ClientSpectatorView[];
+  pendingSeatSwap?: PendingSeatSwap | null;
   turnSeatIndex: number | null;
   turnEndsAt: number | null;
   timeSettings: RoomTimeSettings;

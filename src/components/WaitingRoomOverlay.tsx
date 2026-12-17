@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  ArrowLeftRight,
   Bot,
   Check,
   Clock,
@@ -10,10 +11,12 @@ import {
   Link2,
   Play,
   RotateCcw,
+  Shuffle,
   Sparkles,
   Target,
   UserCheck,
   Users,
+  X,
   Zap,
 } from 'lucide-react';
 import type { GameMode } from '../types/card';
@@ -40,6 +43,10 @@ interface WaitingRoomOverlayProps {
   onToggleReady: () => void;
   onAddBot: () => void;
   onStartGame: () => void;
+  onMoveSeat: (targetSeatIndex: number) => void;
+  onSwapSeat: (fromSeatIndex: number | undefined, toSeatIndex: number) => void;
+  onRespondSwap: (accept: boolean) => void;
+  onShuffleTeams: () => void;
 }
 
 const MODE_OPTIONS: { id: GameMode; label: string }[] = [
@@ -62,8 +69,13 @@ export function WaitingRoomOverlay({
   onToggleReady,
   onAddBot,
   onStartGame,
+  onMoveSeat,
+  onSwapSeat,
+  onRespondSwap,
+  onShuffleTeams,
 }: WaitingRoomOverlayProps) {
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
+  const [selectedSwapSeat, setSelectedSwapSeat] = useState<number | null>(null);
 
   const occupiedSeats = room.seats.filter((s) => s !== null);
   const occupiedCount = occupiedSeats.length;
@@ -273,6 +285,234 @@ export function WaitingRoomOverlay({
               <Zap className="h-2.5 w-2.5" />
               <span>{room.matchSettings?.fastTempo !== false ? 'Nhịp nhanh' : 'Kín bài'}</span>
             </button>
+          </div>
+        )}
+      </div>
+
+      {/* Seat Swapping & Team Selection */}
+      <div className="mt-2 rounded-2xl border border-white/10 bg-black/30 px-2.5 py-2 mland:mt-1 mland:py-1">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+          <span className="flex items-center gap-1 font-bold text-amber-200">
+            <ArrowLeftRight className="h-3 w-3 text-amber-300" />
+            <span>
+              {room.mode === 'baichu' ? 'Chọn đội & Đổi ghế (1–3 vs 2–4)' : 'Vị trí ghế trên bàn'}
+            </span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            {selectedSwapSeat !== null && (
+              <button
+                type="button"
+                onClick={() => setSelectedSwapSeat(null)}
+                className="flex items-center gap-0.5 rounded-md border border-white/15 bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-stone-200"
+              >
+                <X className="h-2.5 w-2.5" />
+                <span>Hủy chọn</span>
+              </button>
+            )}
+            {isHost && occupiedCount >= 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSwapSeat(null);
+                  onShuffleTeams();
+                }}
+                className="interactive-btn flex items-center gap-1 rounded-md border border-amber-300/45 bg-amber-400/20 px-2 py-0.5 text-[9px] font-extrabold text-amber-200"
+              >
+                <Shuffle className="h-2.5 w-2.5" />
+                <span>Xáo đội</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {room.mode === 'baichu' ? (
+          <div className="mt-1.5 grid grid-cols-2 gap-1.5 text-left">
+            {[
+              { title: 'Đội Vàng (Chéo)', indices: [0, 2], tone: 'amber' as const },
+              { title: 'Đội Lam (Chéo)', indices: [1, 3], tone: 'sky' as const },
+            ].map((team) => (
+              <div
+                key={team.title}
+                className={`rounded-xl border p-1.5 ${
+                  team.tone === 'amber'
+                    ? 'border-amber-400/30 bg-amber-500/8'
+                    : 'border-sky-400/30 bg-sky-500/8'
+                }`}
+              >
+                <p
+                  className={`mb-1 text-[9px] font-extrabold uppercase tracking-wide ${
+                    team.tone === 'amber' ? 'text-amber-300' : 'text-sky-300'
+                  }`}
+                >
+                  {team.title}
+                </p>
+                <div className="space-y-1">
+                  {team.indices.map((seatIdx) => {
+                    const seat = room.seats[seatIdx];
+                    const isMine = !room.isSpectator && room.mySeatIndex === seatIdx;
+                    const isPicked = selectedSwapSeat === seatIdx;
+                    return (
+                      <button
+                        key={seatIdx}
+                        type="button"
+                        onClick={() => {
+                          if (selectedSwapSeat !== null) {
+                            if (selectedSwapSeat === seatIdx) {
+                              setSelectedSwapSeat(null);
+                            } else {
+                              onSwapSeat(selectedSwapSeat, seatIdx);
+                              setSelectedSwapSeat(null);
+                            }
+                            return;
+                          }
+                          if (!seat) {
+                            onMoveSeat(seatIdx);
+                            return;
+                          }
+                          if (isHost) {
+                            setSelectedSwapSeat(seatIdx);
+                            return;
+                          }
+                          if (!isMine && !room.isSpectator) {
+                            onSwapSeat(undefined, seatIdx);
+                          }
+                        }}
+                        disabled={!isHost && isMine}
+                        className={`interactive-btn flex w-full items-center justify-between gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                          isPicked
+                            ? 'border-amber-300 bg-amber-400/25 text-white ring-1 ring-amber-300'
+                            : isMine
+                              ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-100'
+                              : seat
+                                ? 'border-white/15 bg-black/45 text-stone-100 hover:border-amber-300/50'
+                                : 'border-dashed border-white/20 bg-black/25 text-stone-400 hover:border-amber-300/60 hover:text-amber-100'
+                        }`}
+                      >
+                        <span className="truncate">
+                          G{seatIdx + 1}: {seat ? seat.name : 'Trống'}
+                        </span>
+                        <span className="shrink-0 text-[9px] font-bold text-amber-300/85">
+                          {isPicked
+                            ? 'Đang chọn'
+                            : !seat
+                              ? room.isSpectator
+                                ? 'Ngồi'
+                                : 'Qua đây'
+                              : isMine
+                                ? 'Bạn'
+                                : isHost
+                                  ? 'Đổi'
+                                  : seat.isBot
+                                    ? 'Đổi Bot'
+                                    : 'Xin đổi'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="mt-1.5 grid grid-cols-2 gap-1 text-left sm:grid-cols-4">
+            {[0, 1, 2, 3].map((seatIdx) => {
+              const seat = room.seats[seatIdx];
+              const isMine = !room.isSpectator && room.mySeatIndex === seatIdx;
+              const isPicked = selectedSwapSeat === seatIdx;
+              return (
+                <button
+                  key={seatIdx}
+                  type="button"
+                  onClick={() => {
+                    if (selectedSwapSeat !== null) {
+                      if (selectedSwapSeat === seatIdx) {
+                        setSelectedSwapSeat(null);
+                      } else {
+                        onSwapSeat(selectedSwapSeat, seatIdx);
+                        setSelectedSwapSeat(null);
+                      }
+                      return;
+                    }
+                    if (!seat) {
+                      onMoveSeat(seatIdx);
+                      return;
+                    }
+                    if (isHost) {
+                      setSelectedSwapSeat(seatIdx);
+                      return;
+                    }
+                    if (!isMine && !room.isSpectator) {
+                      onSwapSeat(undefined, seatIdx);
+                    }
+                  }}
+                  disabled={!isHost && isMine}
+                  className={`interactive-btn flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                    isPicked
+                      ? 'border-amber-300 bg-amber-400/25 text-white ring-1 ring-amber-300'
+                      : isMine
+                        ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-100'
+                        : seat
+                          ? 'border-white/15 bg-black/45 text-stone-100 hover:border-amber-300/50'
+                          : 'border-dashed border-white/20 bg-black/25 text-stone-400 hover:border-amber-300/60 hover:text-amber-100'
+                  }`}
+                >
+                  <span className="truncate">
+                    G{seatIdx + 1}: {seat ? seat.name : 'Trống'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {selectedSwapSeat !== null && (
+          <p className="mt-1 text-[9px] font-semibold text-amber-200/90">
+            Đã chọn Ghế {selectedSwapSeat + 1} — hãy bấm vào ghế thứ 2 để đổi vị trí.
+          </p>
+        )}
+
+        {room.pendingSeatSwap && (
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-950/60 px-2.5 py-1.5 text-[10px] text-cyan-100">
+            {!room.isSpectator && room.mySeatIndex === room.pendingSeatSwap.toSeatIndex ? (
+              <>
+                <span className="font-bold">
+                  🔄 {room.pendingSeatSwap.fromName} muốn đổi ghế với bạn
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onRespondSwap(true)}
+                    className="interactive-btn rounded-full bg-emerald-400 px-2.5 py-0.5 text-[10px] font-extrabold text-stone-950"
+                  >
+                    Đồng ý
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRespondSwap(false)}
+                    className="interactive-btn rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[10px] font-bold text-stone-200"
+                  >
+                    Từ chối
+                  </button>
+                </div>
+              </>
+            ) : !room.isSpectator && room.mySeatIndex === room.pendingSeatSwap.fromSeatIndex ? (
+              <>
+                <span>
+                  Đang chờ <strong>{room.pendingSeatSwap.toName}</strong> đồng ý đổi ghế...
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRespondSwap(false)}
+                  className="interactive-btn rounded-full border border-white/20 bg-white/10 px-2 py-0.5 text-[10px] font-bold text-stone-200"
+                >
+                  Hủy
+                </button>
+              </>
+            ) : (
+              <span>
+                🔄 {room.pendingSeatSwap.fromName} xin đổi ghế với {room.pendingSeatSwap.toName}...
+              </span>
+            )}
           </div>
         )}
       </div>

@@ -5,8 +5,15 @@ import http from 'node:http';
 import path from 'node:path';
 import { Server } from 'socket.io';
 import type { GameMode } from '../src/types/card';
-import type { RoomMatchSettings, RoomTimeSettings, UserProfile } from '../src/types/multiplayer';
-import { authStore } from './authStore';
+import type {
+  AdminOverviewResponse,
+  AuthSystemSettings,
+  RoomMatchSettings,
+  RoomTimeSettings,
+  UserProfile,
+  UserRole,
+} from '../src/types/multiplayer';
+import { ADMIN_USERNAME, authStore, HAS_CUSTOM_ADMIN_PASSWORD } from './authStore';
 import { roomManager } from './roomManager';
 
 const PORT = Number(process.env.PORT || 3001);
@@ -14,35 +21,311 @@ const app = express();
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 
+const socketToUser = new Map<string, UserProfile>();
+const socketToToken = new Map<string, string>();
+let io: Server | null = null;
+
+function extractBearerToken(req: express.Request): string {
+  const auth = req.headers.authorization || '';
+  return auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+}
+
+function getClientKey(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : '';
+  return (first || req.ip || 'local').trim();
+}
+
+function getOnlineUserIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const u of socketToUser.values()) {
+    ids.add(u.id);
+  }
+  return ids;
+}
+
+function countOnlineGuests(): number {
+  const guests = new Set<string>();
+  for (const u of socketToUser.values()) {
+    if (u.id.startsWith('g_')) guests.add(u.id);
+  }
+  return guests.size;
+}
+
+function notifyAdminsUpdated() {
+  if (!io) return;
+  const pendingCount = authStore.getPendingCount();
+  for (const [sid, u] of socketToUser.entries()) {
+    if (u.role === 'admin') {
+      io.to(sid).emit('admin:updated', { pendingCount });
+    }
+  }
+}
+
+function disconnectSocketsById(socketIds: string[], reason: string | null) {
+  if (!io || socketIds.length === 0) return;
+  const serverIo = io;
+  for (const sid of socketIds) {
+    socketToToken.delete(sid);
+    socketToUser.delete(sid);
+    const sock = serverIo.sockets.sockets.get(sid);
+    if (!sock) continue;
+    if (reason) {
+      sock.emit('auth:force-logout', { reason });
+    }
+    setTimeout(() => {
+      sock.disconnect(true);
+    }, reason ? 50 : 10);
+  }
+}
+
+function forceDisconnectByTokens(tokens: string[], reason: string | null) {
+  if (tokens.length === 0) return;
+  const tokenSet = new Set(tokens);
+  const sids: string[] = [];
+  for (const [sid, tok] of socketToToken.entries()) {
+    if (tokenSet.has(tok)) sids.push(sid);
+  }
+  disconnectSocketsById(sids, reason);
+}
+
+function forceDisconnectByUserId(userId: string, reason: string | null) {
+  const sids: string[] = [];
+  for (const [sid, u] of socketToUser.entries()) {
+    if (u.id === userId) sids.push(sid);
+  }
+  disconnectSocketsById(sids, reason);
+}
+
+function requireAdmin(req: express.Request, res: express.Response): UserProfile | null {
+  const token = extractBearerToken(req);
+  const user = authStore.verifyToken(token);
+  if (!user) {
+    res.status(401).json({ error: 'Phiên đăng nhập hết hạn.' });
+    return null;
+  }
+  if (user.role !== 'admin' || user.status !== 'active') {
+    res.status(403).json({ error: 'Bạn không có quyền Quản trị viên.' });
+    return null;
+  }
+  return user;
+}
+
 /* ==========================================================================
- * REST API (Auth + Room List)
+ * REST API (Auth + Admin + Room List)
  * ======================================================================== */
+
+app.get('/api/auth/config', (_req, res) => {
+  res.json(authStore.getPublicConfig());
+});
 
 app.post('/api/auth/login', (req, res) => {
   const { username, password, displayName, accent, guest } = req.body ?? {};
   if (guest) {
-    const user = authStore.loginGuest(displayName, accent);
-    res.json({ user });
+    const guestResult = authStore.loginGuest(displayName, accent);
+    if (!guestResult.ok) {
+      res.status(guestResult.status).json({ error: guestResult.error });
+      return;
+    }
+    notifyAdminsUpdated();
+    res.json({ user: guestResult.user });
     return;
   }
 
-  const result = authStore.loginOrRegister({ username, password, displayName, accent });
+  const result = authStore.login({ username, password, clientKey: getClientKey(req) });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error, code: result.code });
+    return;
+  }
+  if (result.revokedTokens.length > 0) {
+    forceDisconnectByTokens(
+      result.revokedTokens,
+      'Tài khoản của bạn vừa được đăng nhập trên thiết bị khác.'
+    );
+  }
+  notifyAdminsUpdated();
+  res.json({ user: result.user });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const { username, password, displayName, accent } = req.body ?? {};
+  const result = authStore.register({ username, password, displayName, accent });
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });
     return;
   }
-  res.json({ user: result.user });
+  notifyAdminsUpdated();
+  if (result.status === 'pending') {
+    res.status(202).json({ status: 'pending', message: result.message });
+    return;
+  }
+  res.status(201).json({ status: 'active', user: result.user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = extractBearerToken(req);
+  if (token) {
+    authStore.logoutToken(token);
+    forceDisconnectByTokens([token], null);
+    notifyAdminsUpdated();
+  }
+  res.json({ ok: true });
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  const token = extractBearerToken(req);
   const user = authStore.verifyToken(token);
   if (!user) {
     res.status(401).json({ error: 'Phiên đăng nhập hết hạn.' });
     return;
   }
   res.json({ user });
+});
+
+app.get('/api/admin/overview', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const onlineIds = getOnlineUserIds();
+  const users = authStore.listUsersForAdmin(onlineIds);
+  const payload: AdminOverviewResponse = {
+    settings: authStore.getSettings(),
+    users,
+    stats: {
+      total: users.length,
+      pending: users.filter((u) => u.status === 'pending').length,
+      active: users.filter((u) => u.status === 'active').length,
+      locked: users.filter((u) => u.status === 'locked').length,
+      rejected: users.filter((u) => u.status === 'rejected').length,
+      onlineCount: users.filter((u) => u.isOnline).length,
+      guestOnlineCount: countOnlineGuests(),
+    },
+    storageMode: 'local-json',
+    adminUsername: ADMIN_USERNAME,
+  };
+  res.json(payload);
+});
+
+app.patch('/api/admin/settings', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const settings = authStore.updateSettings((req.body ?? {}) as Partial<AuthSystemSettings>);
+  io?.emit('auth:config', authStore.getPublicConfig());
+  notifyAdminsUpdated();
+  res.json({ settings });
+});
+
+app.post('/api/admin/users/:userId/approve', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const result = authStore.approveUser(req.params.userId, admin.username);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  notifyAdminsUpdated();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/reject', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const result = authStore.rejectUser(req.params.userId, admin.username);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  forceDisconnectByTokens(result.revokedTokens, 'Tài khoản của bạn đã bị Quản trị viên từ chối.');
+  forceDisconnectByUserId(req.params.userId, 'Tài khoản của bạn đã bị Quản trị viên từ chối.');
+  notifyAdminsUpdated();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/lock', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const result = authStore.lockUser(req.params.userId, admin.id);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  forceDisconnectByTokens(result.revokedTokens, 'Tài khoản của bạn đã bị Quản trị viên tạm khóa.');
+  forceDisconnectByUserId(req.params.userId, 'Tài khoản của bạn đã bị Quản trị viên tạm khóa.');
+  notifyAdminsUpdated();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/unlock', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const result = authStore.unlockUser(req.params.userId);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  notifyAdminsUpdated();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/kick', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const result = authStore.kickUser(req.params.userId, admin.id);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  forceDisconnectByTokens(result.revokedTokens, 'Phiên đăng nhập của bạn đã bị Quản trị viên đăng xuất.');
+  forceDisconnectByUserId(req.params.userId, 'Phiên đăng nhập của bạn đã bị Quản trị viên đăng xuất.');
+  notifyAdminsUpdated();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/reset-password', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  const result = authStore.resetUserPassword(req.params.userId, newPassword);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  forceDisconnectByTokens(
+    result.revokedTokens,
+    'Mật khẩu đã được Quản trị viên đặt lại. Vui lòng đăng nhập lại.'
+  );
+  forceDisconnectByUserId(
+    req.params.userId,
+    'Mật khẩu đã được Quản trị viên đặt lại. Vui lòng đăng nhập lại.'
+  );
+  notifyAdminsUpdated();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/role', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const role: UserRole = req.body?.role === 'admin' ? 'admin' : 'user';
+  const result = authStore.setUserRole(req.params.userId, role, admin.id);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  notifyAdminsUpdated();
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/users/:userId', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const result = authStore.deleteUser(req.params.userId, admin.id);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  forceDisconnectByTokens(result.revokedTokens, 'Tài khoản này đã bị Quản trị viên xóa.');
+  forceDisconnectByUserId(req.params.userId, 'Tài khoản này đã bị Quản trị viên xóa.');
+  notifyAdminsUpdated();
+  res.json({ ok: true });
 });
 
 app.get('/api/rooms', (_req, res) => {
@@ -238,40 +521,39 @@ if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'i
  * ======================================================================== */
 
 const httpServer = http.createServer(app);
-const io = new Server(httpServer, {
+const socketServer = new Server(httpServer, {
   cors: { origin: true, credentials: true },
 });
-
-const socketToUser = new Map<string, UserProfile>();
+io = socketServer;
 
 roomManager.setBroadcasters(
   (room) => {
     for (const seat of room.seats) {
       if (!seat || seat.isBot || !seat.socketId) continue;
-      const targetSocket = io.sockets.sockets.get(seat.socketId);
+      const targetSocket = socketServer.sockets.sockets.get(seat.socketId);
       if (targetSocket) {
         targetSocket.emit('room:state', roomManager.buildClientRoomView(room, seat.playerId));
       }
     }
     for (const sp of room.spectators) {
       if (!sp.socketId) continue;
-      const targetSocket = io.sockets.sockets.get(sp.socketId);
+      const targetSocket = socketServer.sockets.sockets.get(sp.socketId);
       if (targetSocket) {
         targetSocket.emit('room:state', roomManager.buildClientRoomView(room, sp.playerId));
       }
     }
   },
   () => {
-    io.emit('rooms:list', roomManager.listRooms());
+    socketServer.emit('rooms:list', roomManager.listRooms());
   },
   (socketIds) => {
     for (const sid of socketIds) {
-      io.to(sid).emit('room:left');
+      socketServer.to(sid).emit('room:left');
     }
   }
 );
 
-io.use((socket, next) => {
+socketServer.use((socket, next) => {
   const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
   const user = authStore.verifyToken(token);
   if (!user) {
@@ -279,11 +561,23 @@ io.use((socket, next) => {
     return;
   }
   socketToUser.set(socket.id, user);
+  socketToToken.set(socket.id, token);
   next();
 });
 
-io.on('connection', (socket) => {
+socketServer.on('connection', (socket) => {
   const user = socketToUser.get(socket.id)!;
+  socket.use((_packet, next) => {
+    if (!socketToToken.has(socket.id)) {
+      next(new Error('UNAUTHORIZED'));
+      return;
+    }
+    next();
+  });
+  notifyAdminsUpdated();
+  if (user.role === 'admin') {
+    socket.emit('admin:updated', { pendingCount: authStore.getPendingCount() });
+  }
 
   type RoomRef = NonNullable<ReturnType<typeof roomManager.getRoomOfUser>>;
   const isSeatedHuman = (room: RoomRef, userId: string) =>
@@ -306,7 +600,7 @@ io.on('connection', (socket) => {
   const notifySeatedVoicePeerLeft = (room: RoomRef, leavingUserId: string) => {
     for (const p of getSeatedVoicePeers(room, leavingUserId)) {
       if (p.socketId) {
-        io.to(p.socketId).emit('rtc:peer-left', { peerId: leavingUserId });
+        socketServer.to(p.socketId).emit('rtc:peer-left', { peerId: leavingUserId });
       }
     }
   };
@@ -422,6 +716,36 @@ io.on('connection', (socket) => {
 
   socket.on('room:sit-down', (ack?: (res: { ok: boolean; error?: string }) => void) => {
     ack?.(roomManager.sitDownFromSpectator(user.id));
+  });
+
+  socket.on(
+    'room:move-seat',
+    (payload: { targetSeatIndex: number }, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      ack?.(roomManager.moveSeat(user.id, Number(payload?.targetSeatIndex)));
+    }
+  );
+
+  socket.on(
+    'room:swap-seat',
+    (
+      payload: { fromSeatIndex?: number; toSeatIndex: number },
+      ack?: (res: { ok: boolean; error?: string }) => void
+    ) => {
+      const fromIdx =
+        typeof payload?.fromSeatIndex === 'number' ? payload.fromSeatIndex : undefined;
+      ack?.(roomManager.swapSeat(user.id, fromIdx, Number(payload?.toSeatIndex)));
+    }
+  );
+
+  socket.on(
+    'room:respond-swap',
+    (payload: { accept: boolean }, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      ack?.(roomManager.respondSeatSwap(user.id, Boolean(payload?.accept)));
+    }
+  );
+
+  socket.on('room:shuffle-teams', (ack?: (res: { ok: boolean; error?: string }) => void) => {
+    ack?.(roomManager.shuffleSeats(user.id));
   });
 
   socket.on('room:to-spectator', (ack?: (res: { ok: boolean; error?: string }) => void) => {
@@ -641,7 +965,7 @@ io.on('connection', (socket) => {
     socket.emit('rtc:voice-peers', { peerIds: peers });
     for (const p of voiceParticipants) {
       if (p.socketId) {
-        io.to(p.socketId).emit('rtc:peer-joined', { peerId: user.id });
+        socketServer.to(p.socketId).emit('rtc:peer-joined', { peerId: user.id });
       }
     }
   });
@@ -667,7 +991,7 @@ io.on('connection', (socket) => {
     if (!room || !isSeatedVoiceActive(room, user.id)) return;
     const targetSocketId = findSeatedVoiceSocketId(room, payload?.targetPeerId);
     if (targetSocketId) {
-      io.to(targetSocketId).emit('rtc:offer', { fromPeerId: user.id, sdp: payload.sdp });
+      socketServer.to(targetSocketId).emit('rtc:offer', { fromPeerId: user.id, sdp: payload.sdp });
     }
   });
 
@@ -676,7 +1000,7 @@ io.on('connection', (socket) => {
     if (!room || !isSeatedVoiceActive(room, user.id)) return;
     const targetSocketId = findSeatedVoiceSocketId(room, payload?.targetPeerId);
     if (targetSocketId) {
-      io.to(targetSocketId).emit('rtc:answer', { fromPeerId: user.id, sdp: payload.sdp });
+      socketServer.to(targetSocketId).emit('rtc:answer', { fromPeerId: user.id, sdp: payload.sdp });
     }
   });
 
@@ -685,7 +1009,7 @@ io.on('connection', (socket) => {
     if (!room || !isSeatedVoiceActive(room, user.id)) return;
     const targetSocketId = findSeatedVoiceSocketId(room, payload?.targetPeerId);
     if (targetSocketId) {
-      io.to(targetSocketId).emit('rtc:ice', { fromPeerId: user.id, candidate: payload.candidate });
+      socketServer.to(targetSocketId).emit('rtc:ice', { fromPeerId: user.id, candidate: payload.candidate });
     }
   });
 
@@ -694,11 +1018,17 @@ io.on('connection', (socket) => {
     if (curRoom && isSocketSeatedVoiceActive(curRoom, user.id, socket.id)) {
       notifySeatedVoicePeerLeft(curRoom, user.id);
     }
+    socketToToken.delete(socket.id);
     socketToUser.delete(socket.id);
     roomManager.handleSocketDisconnect(socket.id);
+    notifyAdminsUpdated();
   });
 });
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`[card-game-server] Listening on http://0.0.0.0:${PORT}`);
+  const hint = HAS_CUSTOM_ADMIN_PASSWORD
+    ? ''
+    : ' (default local password: admin123 — set ADMIN_PASSWORD in production)';
+  console.log(`[card-game-server] Admin account ready: username="${ADMIN_USERNAME}"${hint}`);
 });
