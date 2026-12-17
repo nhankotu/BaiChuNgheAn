@@ -45,12 +45,12 @@ import {
   getPlayableBaiChuCardIds,
   getTableRankSet,
   pickBotBaiChuAttackWave,
-  pickBotBaiChuDefensePairs,
   pickBotBaiChuPileOnWave,
   pruneDefensePairs,
   toggleDefensePairForCard,
   type DefensePair,
 } from '../engine/baiChu';
+import { findOptimalBaiChuDefensePairs } from '../engine/baiChuBotAI';
 import { useSoloBaiChu } from '../engine/useSoloBaiChu';
 import { cardSfx } from '../audio/cardSfx';
 import { useCardDrawReveal } from '../hooks/useCardDrawReveal';
@@ -1043,9 +1043,16 @@ export function SoloDemoTable({
     cardSfx.unlock();
     if (mode === 'baichu' && bc && bc.trumpSuit) {
       if (isBcDefender && undefendedBouts.length > 0) {
-        const pairs = pickBotBaiChuDefensePairs(activeBottomCards, undefendedBouts, bc.trumpSuit);
-        if (pairs.length > 0) {
-          setDefensePairs(pairs);
+        const res = findOptimalBaiChuDefensePairs(
+          activeBottomCards,
+          undefendedBouts,
+          bc.trumpSuit,
+          getTableRankSet(bc.bouts, bc.pileOnCards),
+          bcState?.nocDeck.length ?? 0,
+          bcState?.discardedCards ?? []
+        );
+        if (res.pairs.length > 0) {
+          setDefensePairs(res.pairs);
           setSelectedBoutId(null);
           cardSfx.playCardTap(true);
         }

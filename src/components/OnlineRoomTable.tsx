@@ -54,13 +54,13 @@ import {
   getTableRankSet,
   getTeamId,
   pickBotBaiChuAttackWave,
-  pickBotBaiChuDefensePairs,
   pickBotBaiChuPileOnWave,
   pruneDefensePairs,
   sortBaiChu,
   toggleDefensePairForCard,
   type DefensePair,
 } from '../engine/baiChu';
+import { findOptimalBaiChuDefensePairs } from '../engine/baiChuBotAI';
 import { cardSfx } from '../audio/cardSfx';
 import { useCardDrawReveal } from '../hooks/useCardDrawReveal';
 import { VoiceMeshManager, type VoiceStatus } from '../network/voiceChat';
@@ -939,9 +939,15 @@ export function OnlineRoomTable({
     cardSfx.unlock();
     if (room.mode === 'baichu' && bc && bc.trumpSuit) {
       if (isBcDefender && undefendedBouts.length > 0) {
-        const pairs = pickBotBaiChuDefensePairs(myCards, undefendedBouts, bc.trumpSuit);
-        if (pairs.length > 0) {
-          setDefensePairs(pairs);
+        const res = findOptimalBaiChuDefensePairs(
+          myCards,
+          undefendedBouts,
+          bc.trumpSuit,
+          getTableRankSet(bc.bouts, bc.pileOnCards),
+          room.nocCount
+        );
+        if (res.pairs.length > 0) {
+          setDefensePairs(res.pairs);
           setSelectedBoutId(null);
           cardSfx.playCardTap(true);
         }
